@@ -7,6 +7,7 @@ def logo_control(size: int = 80) -> ft.Container:
     Joxicode Technologies custom brand logo.
     Built entirely with native Flet controls.
     No external image or default Flet logo required.
+    Compatible with Flet 1.1.4.
     """
 
     size = max(30, int(size))
@@ -19,11 +20,11 @@ def logo_control(size: int = 80) -> ft.Container:
         height=size,
         bgcolor="#071426",
         border_radius=size * 0.24,
-        border=ft.border.all(
+        border=ft.Border.all(
             border_width,
             "#1677FF"
         ),
-        alignment=ft.alignment.center,
+        alignment=ft.Alignment.CENTER,
 
         content=ft.Stack(
             controls=[
@@ -31,13 +32,13 @@ def logo_control(size: int = 80) -> ft.Container:
                 ft.Container(
                     width=size * 0.68,
                     height=size * 0.68,
-                    border=ft.border.all(
+                    border=ft.Border.all(
                         inner_border_width,
                         "#35C5F4"
                     ),
                     border_radius=size * 0.16,
                     rotate=ft.Rotate(angle=0.18),
-                    alignment=ft.alignment.center,
+                    alignment=ft.Alignment.CENTER,
                 ),
 
                 # Joxicode brand letter
@@ -49,7 +50,7 @@ def logo_control(size: int = 80) -> ft.Container:
                     text_align=ft.TextAlign.CENTER,
                 ),
             ],
-            alignment=ft.alignment.center,
+            alignment=ft.Alignment.CENTER,
         ),
     )
 
