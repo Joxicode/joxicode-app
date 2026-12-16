@@ -1,0 +1,19 @@
+[project]
+name = "joxicode-app"
+version = "1.0.0"
+description = "Joxicode Technologies learning and project portal"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "flet[all]>=1.1.2",
+  "supabase>=2.15.0",
+  "python-dotenv>=1.0.1"
+]
+
+[tool.flet]
+org = "com.joxicode"
+product = "Joxicode"
+company = "Joxicode Technologies"
+copyright = "Copyright (C) 2026 Joxicode Technologies"
+
+[tool.flet.app]
+path = "."
