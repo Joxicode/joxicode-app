@@ -179,8 +179,13 @@ def main(page: ft.Page):
                     "password": password.value,
                     "options": {"data": {"username": username.value.strip(), "full_name": full_name.value.strip()}}
                 })
+                if result.user and result.session:
+                    state["user"] = result.user
+                    load_profile()
+                    toast("Your Joxicode account has been created.")
+                    return
                 if result.user:
-                    toast("Account created. If email confirmation is enabled, verify your email then sign in.")
+                    toast("Account created. Check your email to confirm it, then sign in.")
                 switch("login")
             except Exception as exc:
                 toast(f"Signup failed: {exc}", True)
@@ -206,7 +211,7 @@ def main(page: ft.Page):
                         username if is_signup else ft.Container(),
                         email, password,
                         button("Create account" if is_signup else "Login", signup if is_signup else login),
-                        ft.Text("Use the email and password registered with Supabase Auth.", size=11, color=MUTED, text_align=ft.TextAlign.CENTER)
+                        ft.Text("Your password is securely managed by Supabase Authentication.", size=11, color=MUTED, text_align=ft.TextAlign.CENTER)
                     ], spacing=12), padding=20),
                     ft.Text("© 2026 Joxicode Technologies", size=11, color=MUTED)
                 ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=12, scroll=ft.ScrollMode.AUTO),
@@ -220,7 +225,7 @@ def main(page: ft.Page):
         if not user:
             show_auth(); return
         try:
-            data = sb.table("profiles").select("*").eq("id", user.id).maybe_single().execute().data
+            data = sb.table("joxicode_profiles").select("*").eq("id", user.id).maybe_single().execute().data
             if not data:
                 meta = user.user_metadata or {}
                 data = {
@@ -229,8 +234,14 @@ def main(page: ft.Page):
                     "full_name": meta.get("full_name", ""),
                     "role": "user"
                 }
-                sb.table("profiles").upsert(data).execute()
+                sb.table("joxicode_profiles").upsert(data).execute()
             state["profile"] = data
+            if not data.get("is_active", True):
+                sb.auth.sign_out()
+                state.update({"user": None, "profile": None, "is_admin": False})
+                toast("This account is currently disabled. Contact Joxicode support.", True)
+                show_auth()
+                return
             state["is_admin"] = data.get("role") == "admin"
             show_dashboard()
         except Exception as exc:
@@ -257,12 +268,12 @@ def main(page: ft.Page):
             show_admin()
             return
         display_name = p.get("full_name") or p.get("username") or "Learner"
-        lessons = fetch("lessons")
-        ebooks = fetch("ebooks")
-        notices = fetch("notifications")
+        lessons = fetch("joxicode_lessons")
+        ebooks = fetch("joxicode_ebooks")
+        notices = fetch("joxicode_notifications")
         my_requests = []
         try:
-            my_requests = sb.table("project_requests").select("*").eq("user_id", state["user"].id).order("created_at", desc=True).execute().data or []
+            my_requests = sb.table("joxicode_project_requests").select("*").eq("user_id", state["user"].id).order("created_at", desc=True).execute().data or []
         except Exception:
             pass
 
@@ -293,10 +304,10 @@ def main(page: ft.Page):
             show_payment()
 
         def open_lessons(_):
-            show_catalog("lessons", "Lessons")
+            show_catalog("joxicode_lessons", "Lessons")
 
         def open_ebooks(_):
-            show_catalog("ebooks", "Ebooks")
+            show_catalog("joxicode_ebooks", "Ebooks")
 
         def notifications(_):
             show_notifications()
@@ -335,7 +346,7 @@ def main(page: ft.Page):
 
     def create_purchase_request(table, item):
         try:
-            sb.table("support_tickets").insert({
+            sb.table("joxicode_support_tickets").insert({
                 "user_id": state["user"].id,
                 "subject": f"Purchase enquiry: {item.get('title')}",
                 "message": f"I would like to purchase/access {table[:-1]}: {item.get('title')}. Please send payment instructions.",
@@ -358,7 +369,7 @@ def main(page: ft.Page):
             if not details.value or not project_type.value:
                 toast("Choose a project type and describe what you need.", True); return
             try:
-                sb.table("project_requests").insert({
+                sb.table("joxicode_project_requests").insert({
                     "user_id": state["user"].id, "project_type": project_type.value,
                     "budget": budget.value, "timeline": timeline.value,
                     "details": details.value, "status": "submitted"
@@ -384,7 +395,7 @@ def main(page: ft.Page):
             if not all([reference.value, amount.value, purpose.value]):
                 toast("Complete the payment details.", True); return
             try:
-                sb.table("payment_submissions").insert({
+                sb.table("joxicode_payment_submissions").insert({
                     "user_id": state["user"].id, "amount": float(amount.value.replace(",", "")),
                     "purpose": purpose.value, "reference": reference.value,
                     "note": note.value, "status": "pending"
@@ -412,7 +423,7 @@ def main(page: ft.Page):
             if not subject.value or not message.value:
                 toast("Enter a subject and message.", True); return
             try:
-                sb.table("support_tickets").insert({
+                sb.table("joxicode_support_tickets").insert({
                     "user_id": state["user"].id, "subject": subject.value,
                     "message": message.value, "status": "open"
                 }).execute()
@@ -426,7 +437,7 @@ def main(page: ft.Page):
         ], spacing=14), "SUPPORT")
 
     def show_notifications():
-        items = fetch("notifications", 100)
+        items = fetch("joxicode_notifications", 100)
         rows = [header("Notifications", "Important updates and account messages.")]
         if not items:
             rows.append(card(ft.Text("You have no notifications.", color=MUTED)))
@@ -440,12 +451,12 @@ def main(page: ft.Page):
         shell(ft.Column(rows, spacing=12), "NOTIFICATIONS")
 
     def show_admin():
-        users = fetch("profiles", 100)
-        lessons = fetch("lessons", 100)
-        ebooks = fetch("ebooks", 100)
-        payments = fetch("payment_submissions", 100)
-        projects = fetch("project_requests", 100)
-        tickets = fetch("support_tickets", 100)
+        users = fetch("joxicode_profiles", 100)
+        lessons = fetch("joxicode_lessons", 100)
+        ebooks = fetch("joxicode_ebooks", 100)
+        payments = fetch("joxicode_payment_submissions", 100)
+        projects = fetch("joxicode_project_requests", 100)
+        tickets = fetch("joxicode_support_tickets", 100)
 
         def create_content(table, label):
             title = field(f"{label} title")
@@ -456,11 +467,17 @@ def main(page: ft.Page):
                 if not title.value or not price.value or not desc.value:
                     toast("Complete title, price and description.", True); return
                 try:
-                    sb.table(table).insert({
-                        "title": title.value, "price": float(price.value.replace(",", "")),
-                        "description": desc.value, "category": category.value,
-                        "created_by": state["user"].id
-                    }).execute()
+                    payload = {
+                        "title": title.value.strip(),
+                        "price": float(price.value.replace(",", "")),
+                        "description": desc.value.strip(),
+                        "category": (category.value or "").strip(),
+                        "created_by": state["user"].id,
+                        "is_published": True
+                    }
+                    if table == "joxicode_lessons":
+                        payload["level"] = (category.value or "All levels").strip()
+                    sb.table(table).insert(payload).execute()
                     toast(f"{label} published.")
                     show_admin()
                 except Exception as exc:
@@ -469,11 +486,11 @@ def main(page: ft.Page):
 
         def review_payment(item):
             try:
-                sb.table("payment_submissions").update({
+                sb.table("joxicode_payment_submissions").update({
                     "status": "verified", "reviewed_at": datetime.now(timezone.utc).isoformat(),
                     "reviewed_by": state["user"].id
-                }).eq("id", item["id"]).execute()
-                sb.table("notifications").insert({
+                }).eq("id", item["id"]).eq("status", "pending").execute()
+                sb.table("joxicode_notifications").insert({
                     "user_id": item["user_id"], "title": "Payment verified",
                     "message": f"Your payment of {money(item.get('amount', 0))} has been verified."
                 }).execute()
@@ -508,9 +525,9 @@ def main(page: ft.Page):
             message = ft.TextField(label="Message to all users", multiline=True, min_lines=3, border_radius=12)
             def send(_):
                 try:
-                    all_profiles = sb.table("profiles").select("id").execute().data or []
+                    all_profiles = sb.table("joxicode_profiles").select("id").execute().data or []
                     payload = [{"user_id": u["id"], "title": title.value, "message": message.value} for u in all_profiles]
-                    if payload: sb.table("notifications").insert(payload).execute()
+                    if payload: sb.table("joxicode_notifications").insert(payload).execute()
                     toast("Notification sent to users.")
                     show_admin()
                 except Exception as exc:
@@ -529,7 +546,7 @@ def main(page: ft.Page):
                 ]
             ),
             ft.Text("Content management", size=18, weight=ft.FontWeight.BOLD, color=NAVY),
-            ft.Row([button("Add lesson", lambda e: create_content("lessons", "Lesson")), button("Add ebook", lambda e: create_content("ebooks", "Ebook"), False)], spacing=10),
+            ft.Row([button("Add lesson", lambda e: create_content("joxicode_lessons", "Lesson")), button("Add ebook", lambda e: create_content("joxicode_ebooks", "Ebook"), False)], spacing=10),
             ft.Text("Operations", size=18, weight=ft.FontWeight.BOLD, color=NAVY),
             button("Review payments", lambda e: admin_list("Payment submissions", payments, "payment"), False),
             button("Project quote requests", lambda e: admin_list("Project requests", projects, "project"), False),

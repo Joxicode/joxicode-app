@@ -1,37 +1,106 @@
 # Joxicode Technologies App
 
-Cross-platform Joxicode learning and project portal built with Python + Flet and Supabase.
+**Turning Ideas into Digital Solutions**
 
-## Included in this starter
+A Flet + Python application for Joxicode Technologies, connected to an existing Supabase project. All application-owned database objects use the `joxicode_` prefix so they remain separate from other apps sharing the same Supabase project.
 
-- Python/Flet application in `main.py`
-- Python-drawn Joxicode brand mark in `logo.py`
-- Five-second in-app splash screen, then authentication
-- Supabase email/password authentication
-- User dashboard: lessons, ebooks, quote requests, bank-transfer payment submission, notifications and support
-- Separate admin dashboard: publish lessons/ebooks, review submitted transfers, view users/projects/support and broadcast notifications
-- Supabase schema and Row Level Security policies in `supabase/schema.sql`
+## What is included
+
+- Email/password signup and login through Supabase Auth
+- Separate user and admin dashboards
+- Lessons and ebook catalogue
+- Project quote requests (desktop, web, mobile, AI and other)
+- Direct bank-transfer payment submission for manual verification
+- In-app support tickets and notifications
+- Admin publishing, payment review, project/support/user views and broadcast notifications
+- Five-second in-app branded splash screen and Joxicode logo
 - Render deployment configuration
 
-## Important startup-screen distinction
+## Important: how the first admin account works
 
-`logo.py` draws the Joxicode logo instead of showing the Flet logo inside the app. The five-second splash is shown after the Flet runtime starts. The very first native boot frame is controlled by the platform build configuration; configure the native Android/iOS splash in the Flet build settings if you need the logo to appear before Python starts.
+There are two separate things:
+1. **Supabase Auth account** = the email and password used to sign in.
+2. **Joxicode admin role** = a role value in `public.joxicode_profiles` that tells the app to open the admin dashboard.
 
-## 1. Create Supabase backend
+The SQL Editor should NOT be used to create or store a password. Supabase Auth securely hashes and manages passwords. You create the account first, then use one small SQL command to grant that account the Joxicode admin role.
 
-1. Create or select your Supabase project.
+### Step-by-step first admin setup
+
+**Step 1 — Run the database SQL once**
+
+1. Open your existing Supabase project.
 2. Open **SQL Editor**.
-3. Open `supabase/schema.sql`, copy all SQL and run it.
-4. Open **Project Settings → API** and copy the Project URL and anon/publishable key.
-5. Do not use the `service_role` key in this client app.
+3. Click **New query**.
+4. Open this project's `supabase/schema.sql` file on your computer.
+5. Copy the entire SQL file and paste it into the SQL Editor.
+6. Click **Run**.
+7. Confirm the query completes successfully.
 
-## 2. Configure locally
+This creates only `joxicode_*` tables/functions/policies. It does not replace your other app tables. Do not run the old generic schema that creates tables named only `profiles`, `lessons`, etc.
 
-1. Install Python 3.12.
-2. Extract this ZIP.
-3. Copy `.env.example` to `.env`.
-4. Fill in `SUPABASE_URL`, `SUPABASE_ANON_KEY` and the public bank-transfer details.
-5. Open a terminal in the extracted folder:
+**Step 2 — Create the admin login account**
+
+1. In the same Supabase project, open **Authentication → Users**.
+2. Click **Add user** / **Create new user**.
+3. Enter the admin email address you want to use.
+4. Enter a strong password that you keep private.
+5. If Supabase offers an email-confirmation option, create/confirm the account according to your project settings.
+6. Save the user.
+
+You can also create this account using the Joxicode app's Sign up screen. If email confirmation is enabled, confirm the email before signing in.
+
+**Step 3 — Give that account the admin role**
+
+1. Return to **SQL Editor** and click **New query**.
+2. Paste the SQL below, replacing `admin@yourdomain.com` with the exact email you created in Step 2.
+3. Click **Run**.
+
+```sql
+update public.joxicode_profiles
+set role = 'admin', is_active = true
+where id = (
+    select id
+    from auth.users
+    where lower(email) = lower('admin@yourdomain.com')
+    limit 1
+);
+```
+
+4. You should see that one row was updated. If zero rows were updated, the Auth account was not created in this Supabase project or the email does not match.
+5. Sign out of the Joxicode app if already signed in, then sign in again with the admin email and password.
+6. The app will now open the **Admin Control Centre**.
+
+**Do not put the password in SQL. Do not share your Supabase service-role key.** The app uses the Supabase anon/publishable key; the admin role is checked using database row-level security.
+
+### Check whether the admin role was applied
+
+Run this in SQL Editor, replacing the email:
+
+```sql
+select u.email, p.username, p.full_name, p.role, p.is_active
+from auth.users u
+join public.joxicode_profiles p on p.id = u.id
+where lower(u.email) = lower('admin@yourdomain.com');
+```
+
+Expected result: `role = admin` and `is_active = true`.
+
+## Configure environment variables
+
+Copy `.env.example` values into your hosting environment. Required:
+
+- `SUPABASE_URL`
+- `SUPABASE_ANON_KEY`
+
+Payment account display settings:
+
+- `PAYMENT_BANK_NAME`
+- `PAYMENT_ACCOUNT_NAME`
+- `PAYMENT_ACCOUNT_NUMBER`
+
+Set these in **Render → your service → Environment**. Never use a Supabase service-role key in this client app.
+
+## Run locally
 
 ```bash
 python -m venv .venv
@@ -41,113 +110,33 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
-flet run main.py
+python main.py
 ```
 
-For browser testing:
+## Deploy to Render
 
-```bash
-flet run --web main.py
-```
-
-## 3. Create the administrator account safely
-
-Do not store a username/password in SQL. Supabase Auth securely stores password hashes and handles login.
-
-1. Open the app and create your administrator account with your admin email and a strong password.
-2. In Supabase, open **Authentication → Users** and copy that user's UUID.
-3. In **SQL Editor**, run:
-
-```sql
-update public.profiles
-set role = 'admin'
-where id = 'PASTE-THE-AUTH-USER-UUID-HERE';
-```
-
-4. Sign out and sign in again. The account will open the admin dashboard.
-5. Keep the admin email secure and enable MFA in Supabase when ready.
-
-The app does not support a separate username-only login yet: users authenticate with their email and password. Username is stored as a profile/display field.
-
-## 4. Upload to GitHub from your laptop
-
-1. Create a new private GitHub repository named `joxicode-app`.
-2. Extract the ZIP.
-3. Open the folder in GitHub Desktop.
-4. Choose **Add an Existing Repository** and select the extracted folder (or clone the empty repo into a folder and copy the project files into it).
-5. Review the changed files, enter a commit message such as `Initial Joxicode app`, then click **Commit to main**.
-6. Click **Publish repository** / **Push origin**.
-7. Confirm `.env` is not in the repository. `.gitignore` excludes it.
-
-## 5. Deploy the web app to Render
-
-1. Sign in to Render and choose **New → Web Service**.
-2. Connect the GitHub repository.
-3. Runtime: Python.
+1. Upload this project to a GitHub repository.
+2. In Render, create a **New Web Service** and connect that repository.
+3. Use the Python runtime.
 4. Build command: `pip install -r requirements.txt`
-5. Start command: `flet run --web --host 0.0.0.0 --port $PORT main.py`
-6. Add environment variables:
-   - `SUPABASE_URL`
-   - `SUPABASE_ANON_KEY`
-   - `PAYMENT_BANK_NAME`
-   - `PAYMENT_ACCOUNT_NAME`
-   - `PAYMENT_ACCOUNT_NUMBER`
-7. Deploy. Render will provide the public web URL.
+5. Start command: `python main.py`
+6. Add the environment variables above.
+7. Deploy.
 
-The included `render.yaml` can also be used as a Blueprint configuration. Confirm the service start command and environment variables in the Render dashboard before deploying.
+The app's `render.yaml` also contains the service configuration. Confirm the service is configured as a Flet web app on your Render account; if your Render workspace requires a specific Flet deployment command, use the current Flet deployment instructions for your installed Flet version.
 
-## 6. Build downloadable Android APK
+## Important operational notes
 
-Build on your Windows laptop (not on the Render web service):
+- Bank transfers are **manually reviewed** by an admin. This app does not connect to a bank or automatically confirm transfers.
+- Admin payment verification marks a payment submission as verified and notifies the user. It does not independently prove that a bank transfer happened.
+- Lesson and ebook records are catalogue entries. Ebook file hosting/download entitlements and course lesson delivery need to be connected to actual content/storage before selling access.
+- Admin role promotion is a one-time setup per admin account. Do not promote ordinary users.
+- Render hosting provides the web app. It does not automatically produce an Android APK. A separate Flet mobile build from a supported development machine is required for an installable Android app.
+- The five-second splash is an in-app splash after the Flet app starts; it is not a guaranteed native operating-system launch screen.
 
-```bash
-pip install -r requirements.txt
-flet build apk --project joxicode --org com.joxicode --product "Joxicode" --build-version 1.0.0
-```
+## Database isolation
 
-The APK is generated under the build output directory (Flet prints the exact output path). Test it on a physical Android device before distributing it. For Play Store release, create a signed Android App Bundle (AAB), configure signing, privacy policy, and store listing.
+All app tables are named `joxicode_*`, including:
+`joxicode_profiles`, `joxicode_lessons`, `joxicode_ebooks`, `joxicode_project_requests`, `joxicode_payment_submissions`, `joxicode_notifications`, `joxicode_support_tickets`, `joxicode_enrollments`, and `joxicode_ebook_purchases`.
 
-For Windows desktop:
-
-```bash
-flet build windows --project joxicode --org com.joxicode --product "Joxicode"
-```
-
-Flet build prerequisites and platform support can change; consult the official publishing guide:
-https://flet.dev/docs/publish/
-
-## 7. Suggested first content
-
-After the admin account is active, sign into the admin dashboard and publish:
-- Python Programming
-- Django Full-Stack Web Development
-- Data Science with Python
-- AI Tools and Prompt Engineering
-- AI Automation and Chatbot Development
-- Database Design and REST APIs
-- Cybersecurity Fundamentals
-
-Add ebook titles, prices and descriptions. The ebook table currently stores metadata; add Supabase Storage upload/download controls before selling downloadable files.
-
-## 8. Direct bank transfer workflow
-
-1. Admin configures the receiving bank details in Render environment variables.
-2. Customer transfers outside the app.
-3. Customer submits amount, purpose and transfer reference.
-4. Admin checks the actual bank statement/transaction independently.
-5. Admin marks the submission verified. The app sends a notification.
-
-**Important:** this starter does not automatically verify bank transfers and does not automatically grant course/ebook entitlements. Never activate access solely because a customer entered a reference. Add a dedicated purchases/enrolments/entitlements table and link verified payments to purchased items before launching paid digital delivery.
-
-## Before public launch
-
-This is a functional starter foundation, not a finished audited production platform. Complete these items before accepting customers:
-- Add secure course enrolments and ebook purchase entitlements.
-- Add Supabase Storage for ebook files and protected download links.
-- Add admin editing/deleting, project status updates and support replies.
-- Add payment audit trail, duplicate-reference checks and reconciliation.
-- Add privacy policy, terms, refund policy and contact details.
-- Add server-side rate limiting / abuse controls and test RLS with separate user accounts.
-- Add automated tests and backups.
-
-Never put the Supabase service-role key, banking login details, OTPs or passwords in the app or GitHub.
+The SQL creates a Joxicode-only profile trigger on Supabase Auth users. It does not edit other apps' profile tables.
