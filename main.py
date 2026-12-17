@@ -150,20 +150,21 @@ def main(page: ft.Page):
     def shell(controls, tab=0):
         admin = state["admin"]
         if admin:
-            tabs = [(I.DASHBOARD, "Home", show_admin),
-                    (I.PAYMENTS, "Payments", show_admin_payments),
-                    (I.WORK, "Projects", show_admin_projects),
-                    (I.FORUM, "Support", show_admin_tickets),
-                    (I.PEOPLE, "Users", show_admin_users)]
+            tabs = [(I.DASHBOARD, "Home", show_admin), (I.PAYMENTS, "Payments", show_admin_payments),
+                    (I.FORUM, "Support", show_admin_tickets), (I.TUNE, "Operations", show_operations),
+                    (I.PERSON, "Account", show_account)]
         else:
             tabs = [(I.HOME, "Home", show_home),
                     (I.SCHOOL, "Lessons", lambda: show_catalog("joxicode_lessons")),
                     (I.MENU_BOOK, "Ebooks", lambda: show_catalog("joxicode_ebooks")),
-                    (I.PAYMENTS, "Pay", show_payment),
-                    (I.PERSON, "Account", show_account)]
+                    (I.WORK, "Projects", show_projects), (I.PERSON, "Account", show_account)]
+        unread = 0 if admin else len([n for n in fetch("joxicode_notifications", True)
+                                      if not n.get("is_read")])
+        due = len(reminders())
 
-        def icon(glyph, tip, action):
+        def icon(glyph, tip, action, count=0):
             return ft.IconButton(icon=glyph, tooltip=tip, icon_color=WHITE,
+                                 badge=str(count) if count else None,
                                  on_click=lambda e: action())
 
         p = state["profile"]
@@ -176,8 +177,8 @@ def main(page: ft.Page):
                     ft.Text(f"Hi, {p.get('username') or 'there'}", color=WHITE, size=16,
                             max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
                     text("Admin" if admin else "Member", 11, CYAN)]),
-                icon(I.NOTIFICATIONS_OUTLINED, "Notifications", show_notifications),
-                icon(I.ALARM, "Reminders", show_reminders),
+                icon(I.NOTIFICATIONS_OUTLINED, "Notifications", show_notifications, unread),
+                icon(I.ALARM, "Reminders", show_reminders, due),
                 icon(I.SUPPORT_AGENT, "Support",
                      show_admin_tickets if admin else show_support),
             ]))
@@ -271,6 +272,8 @@ def main(page: ft.Page):
 
     def go_home():
         show_admin() if state["admin"] else show_home()
+        if not state["admin"] and reminders():
+            toast("You have unfinished items. Tap the alarm icon.")
 
     # ---------- client ----------
     def item_card(x, table=None):
@@ -278,7 +281,7 @@ def main(page: ft.Page):
                 text(x.get("description", ""), 13, MUTED),
                 text(money(x.get("price", 0)), 16, BLUE, True)]
         if table:
-            rows.append(button("Request access", lambda: purchase(table, x)))
+            rows.append(button("Choose and pay", lambda: purchase(table[9:-1], x.get("title"), x.get("price") or 0)))
         return card(*rows)
 
     def request_card(x):
@@ -287,21 +290,15 @@ def main(page: ft.Page):
                     text(f"Status: {x.get('status')}", 13, BLUE))
 
     def show_home():
-        lessons, ebooks = fetch("joxicode_lessons"), fetch("joxicode_ebooks")
-        banner = ft.Container(
-            gradient=gradient(), border_radius=22, padding=18,
-            content=column([hero(260), text("What will you learn today?", 19, WHITE, True)]))
-        shell([
-            banner,
-            ft.ResponsiveRow([stat(I.SCHOOL, "Lessons", len(lessons)),
-                              stat(I.MENU_BOOK, "Ebooks", len(ebooks))]),
-            button("Request a project quote", show_quote, icon=I.ADD),
-            header("Featured lessons"),
-            *records(lessons[:3], item_card, "New lessons will appear here."),
-            header("Your projects"),
-            *records(fetch("joxicode_project_requests", mine=True), request_card,
-                     "Request a quote to start your first project."),
-        ])
+        mine = fetch("joxicode_orders", True)
+        shell([ft.Container(gradient=gradient(), border_radius=22, padding=18, content=column(
+                   [hero(240), text("Pick up where you left off", 19, WHITE, True)])),
+               *reminder_cards()[:3],
+               header("My learning and purchases"),
+               *records([o for o in mine if o["status"] != "unpaid"], lambda o: card(
+                   text(o["title"], bold=True),
+                   text("Access confirmed" if o["status"] == "paid" else "Awaiting verification", 13, BLUE)),
+                   "Choose a lesson, ebook or project to get started.")])
 
     def show_catalog(table):
         lessons = table == "joxicode_lessons"
@@ -310,37 +307,42 @@ def main(page: ft.Page):
                         "Nothing published yet. Check back soon.")],
               1 if lessons else 2)
 
-    def purchase(table, item):
-        insert("joxicode_support_tickets", {
-            "user_id": uid(), "status": "open",
-            "subject": f"Purchase enquiry: {item.get('title')}",
-            "message": f"I would like access to this {table[9:-1]}: {item.get('title')}."},
-            "Enquiry sent. We will follow up.")
+    def purchase(kind, title, price):
+        try:
+            found = [o for o in fetch("joxicode_orders", True, "unpaid") if o["title"] == title]
+            order = found[0] if found else sb.table("joxicode_orders").insert(
+                {"user_id": uid(), "kind": kind, "title": title, "price": price}).execute().data[0]
+        except Exception as exc:
+            return toast(f"Could not start: {exc}", True)
+        show_payment(order)
 
-    def show_payment():
-        purpose = dropdown("Payment purpose",
-                           ["Course / lesson", "Ebook", "Project deposit", "Other"])
+    def show_payment(order):
         amount = field("Amount transferred (₦)", I.PAYMENTS)
+        amount.value = str(order.get("price") or "")
         ref = field("Transfer reference / narration", I.TAG)
-        note = field("Note (optional)", lines=2)
 
         def submit():
             value = parse_amount(amount.value)
-            if not purpose.value or not ref.value or not value or value <= 0:
-                return toast("Enter a purpose, valid amount and reference.", True)
-            insert("joxicode_payment_submissions", {
-                "user_id": uid(), "amount": value, "purpose": purpose.value,
-                "reference": ref.value.strip(), "note": note.value, "status": "pending"},
-                "Payment submitted for verification.", show_home)
+            if not ref.value or not value or value <= 0:
+                return toast("Enter a valid amount and reference.", True)
+            try:
+                sb.table("joxicode_payment_submissions").insert({
+                    "user_id": uid(), "amount": value, "purpose": order["title"],
+                    "reference": ref.value.strip(), "status": "pending",
+                    "order_id": order["id"]}).execute()
+                sb.table("joxicode_orders").update({"status": "submitted"}).eq("id", order["id"]).execute()
+            except Exception as exc:
+                return toast(f"Could not submit: {exc}", True)
+            show_home()
+            toast("Payment sent for verification.")
 
-        shell([header("Bank transfer", "Transfer first, then send the details."),
+        shell([header("Pay for " + order["title"], "Transfer first, then send the details."),
                card(text(env("PAYMENT_BANK_NAME", "Your Bank"), bold=True),
                     text(env("PAYMENT_ACCOUNT_NAME", NAME)),
                     ft.Text(env("PAYMENT_ACCOUNT_NUMBER", "Account number not set"),
                             size=24, color=BLUE, selectable=True),
                     text("Never share your PIN, password or OTP.", 12, RED)),
-               card(purpose, amount, ref, note,
-                    button("Submit for verification", submit))], 3)
+               card(amount, ref, button("I have paid", submit))])
 
     def show_quote():
         kind = dropdown("Project type", [
@@ -358,66 +360,70 @@ def main(page: ft.Page):
                 "status": "submitted"}, "Project request submitted.", show_home)
 
         shell([header("Request a quote"),
-               card(kind, budget, timeline, details, button("Submit request", submit))])
+               card(kind, budget, timeline, details, button("Submit request", submit))], 3)
 
     def show_support():
-        subject, message = field("Subject"), field("How can we help?", lines=4)
+        message = field("How can we help?", lines=3)
 
-        def submit():
-            if not subject.value or not message.value:
-                return toast("Enter a subject and message.", True)
-            insert("joxicode_support_tickets", {
-                "user_id": uid(), "subject": subject.value,
-                "message": message.value, "status": "open"},
-                "Support message sent.", show_home)
+        def send():
+            if not message.value:
+                return toast("Type your message.", True)
+            insert("joxicode_support_tickets", {"user_id": uid(), "subject": "Support",
+                   "message": message.value, "status": "open"}, "Message sent.", show_support)
 
-        shell([header("Support", "Send a message to the Joxicode team."),
-               card(subject, message, button("Send message", submit, icon=I.SEND))])
+        shell([header("Support"), card(message, button("Send", send, icon=I.SEND)),
+               *[card(text(t.get("message")), text(t.get("reply") or "Awaiting reply", 13, BLUE))
+                 for t in fetch("joxicode_support_tickets", True)]])
 
     def show_account():
-        p = state["profile"]
-        shell([card(logo_control(70), header(p.get("full_name") or "Your account",
-                                              p.get("username", ""))),
-               button("Request a quote", show_quote, False, I.WORK),
-               button("Contact support", show_support, False, I.SUPPORT_AGENT),
-               button("Logout", logout, False, I.LOGOUT)], 4)
+        p, admin = state["profile"], state["admin"]
+        full, user = field("Full name"), field("Username")
+        full.value, user.value = p.get("full_name"), p.get("username")
+        password = field("New password", password=True)
+
+        def save():
+            data = {"full_name": full.value.strip(), "username": user.value.strip()}
+            try:
+                if password.value:
+                    sb.auth.update_user({"password": password.value})
+                sb.table("joxicode_profiles").update(data).eq("id", uid()).execute()
+            except Exception as exc:
+                return toast(f"Could not save: {exc}", True)
+            p.update(data)
+            show_account()
+            toast("Account updated.")
+
+        history = [] if admin else [header("Payment history"), *records(
+            fetch("joxicode_payment_submissions", True), lambda x: card(
+                text(money(x.get("amount")), bold=True),
+                text(f"{x.get('purpose')}: {x.get('status')}", 13, MUTED)), "No payments yet.")]
+        shell([header("Account", getattr(state["user"], "email", "")),
+               card(full, user, password, button("Save changes", save)),
+               *history, button("Logout", logout, False, I.LOGOUT)], 4)
 
     # ---------- shared ----------
     def show_notifications():
-        shell([header("Notifications"), *records(
-            fetch("joxicode_notifications"),
-            lambda n: card(text(n.get("title", "Update"), bold=True),
-                           text(n.get("message", ""), 13, MUTED),
-                           text(str(n.get("created_at", ""))[:10], 11, MUTED)),
-            "You have no notifications.")])
+        items = fetch("joxicode_notifications", True)
+        if any(not n.get("is_read") for n in items):
+            try:
+                sb.table("joxicode_notifications").update({"is_read": True}).eq("user_id", uid()).execute()
+            except Exception as exc:
+                print("Mark read error:", exc)
+        shell([header("Notifications"), *records(items, lambda n: card(
+            text(n.get("title"), bold=True), text(n.get("message"), 13, MUTED),
+            text(str(n.get("created_at"))[:10], 11, MUTED)), "No notifications yet.")])
 
     def show_reminders():
-        mine = not state["admin"]
-        checks = [("joxicode_payment_submissions", "pending", "payment(s) to verify"),
-                  ("joxicode_project_requests", "submitted", "project(s) awaiting review"),
-                  ("joxicode_support_tickets", "open", "open support ticket(s)")]
-        rows = []
-        for table, status, label in checks:
-            count = len(fetch(table, mine, status))
-            if count:
-                rows.append(card(text(f"{count} {label}", bold=True)))
-        shell([header("Reminders"),
-               *(rows or [card(text("Nothing is waiting for action.", color=MUTED))])])
+        shell([header("Reminders"), *(reminder_cards() or
+               [card(text("Nothing is waiting for you.", color=MUTED))])])
 
     # ---------- admin ----------
     def show_admin():
-        tables = [(I.PEOPLE, "Users", "joxicode_profiles"),
-                  (I.SCHOOL, "Lessons", "joxicode_lessons"),
-                  (I.MENU_BOOK, "Ebooks", "joxicode_ebooks"),
-                  (I.PAYMENTS, "Payments", "joxicode_payment_submissions"),
-                  (I.WORK, "Projects", "joxicode_project_requests"),
-                  (I.FORUM, "Support", "joxicode_support_tickets")]
-        shell([header("Control centre", "Manage your academy and customers."),
-               ft.ResponsiveRow([stat(g, n, len(fetch(t))) for g, n, t in tables]),
-               button("Add lesson", lambda: publish("joxicode_lessons", "Lesson"), icon=I.ADD),
-               button("Add ebook", lambda: publish("joxicode_ebooks", "Ebook"), icon=I.ADD),
-               button("Broadcast notification", broadcast, False, I.CAMPAIGN),
-               button("Logout", logout, False, I.LOGOUT)])
+        tables = [(I.PEOPLE, "Users", "profiles"), (I.PAYMENTS, "Payments", "payment_submissions"),
+                  (I.WORK, "Projects", "project_requests"), (I.FORUM, "Messages", "support_tickets")]
+        shell([header("Control centre", "What needs your attention."),
+               ft.ResponsiveRow([stat(g, n, len(fetch("joxicode_" + t))) for g, n, t in tables]),
+               *reminder_cards()])
 
     def publish(table, label):
         title, price = field(f"{label} title"), field("Price (₦)")
@@ -434,26 +440,26 @@ def main(page: ft.Page):
                     "created_by": uid(), "is_published": True}
             if table == "joxicode_lessons":
                 data["level"] = data["category"] or "All levels"
-            insert(table, data, f"{label} published.", show_admin)
+            insert(table, data, f"{label} published.",
+                   lambda: notify([], f"New {label.lower()}", data["title"]))
 
         shell([header(f"Publish {label.lower()}"),
-               card(title, price, category, description, button("Publish", save))])
+               card(title, price, category, description, button("Publish", save))], 3)
 
-    def broadcast():
-        title, message = field("Title"), field("Message to all users", lines=3)
+    def broadcast(to=None):
+        title, message = field("Title"), field("Message", lines=3)
+        who = dropdown("Send to", ["All users"])
+        who.options += [ft.DropdownOption(key=u["id"], text=u.get("username"))
+                        for u in fetch("joxicode_profiles") if u.get("role") != "admin"]
+        who.value = to or "All users"
 
         def send():
             if not title.value or not message.value:
                 return toast("Enter a title and message.", True)
-            try:
-                users = sb.table("joxicode_profiles").select("id").execute().data
-            except Exception as exc:
-                return toast(f"Broadcast failed: {exc}", True)
-            rows = [{"user_id": u["id"], "title": title.value, "message": message.value}
-                    for u in users]
-            insert("joxicode_notifications", rows, "Notification sent.", show_admin)
+            notify([] if who.value == "All users" else [who.value], title.value, message.value)
+            show_operations()
 
-        shell([header("Broadcast"), card(title, message, button("Send to all", send))])
+        shell([header("Notice or reminder"), card(who, title, message, button("Send", send))], 3)
 
     def verify(item):
         try:
@@ -465,6 +471,11 @@ def main(page: ft.Page):
             return toast(f"Could not verify: {exc}", True)
         if not done.data:
             return toast("Payment was not changed. Refresh and check it.", True)
+        if item.get("order_id"):
+            try:
+                sb.table("joxicode_orders").update({"status": "paid"}).eq("id", item["order_id"]).execute()
+            except Exception as exc:
+                toast(f"Order not updated: {exc}", True)
         show_admin_payments()
         insert("joxicode_notifications", {
             "user_id": item["user_id"], "title": "Payment verified",
@@ -485,15 +496,24 @@ def main(page: ft.Page):
 
     def show_admin_projects():
         shell([header("Project requests"), *records(
-            fetch("joxicode_project_requests"), request_card, "No requests yet.")], 2)
+            fetch("joxicode_project_requests"), lambda x: card(request_card(x), button(
+                "Send update", lambda: broadcast(x["user_id"]), False)), "No requests yet.")], 3)
 
     def show_admin_tickets():
+        def render(t):
+            reply = field("Reply", lines=2)
+            reply.value = t.get("reply") or ""
+
+            def send():
+                try:
+                    sb.table("joxicode_support_tickets").update({"reply": reply.value}).eq("id", t["id"]).execute()
+                except Exception as exc:
+                    return toast(f"Could not reply: {exc}", True)
+                notify([t["user_id"]], "Support reply", reply.value)
+
+            return card(text(t.get("message")), reply, button("Send reply", send, False))
         shell([header("Support inbox"), *records(
-            fetch("joxicode_support_tickets"),
-            lambda x: card(text(x.get("subject"), bold=True),
-                           text(x.get("message", ""), 13, MUTED),
-                           text(f"Status: {x.get('status')}", 12, BLUE)),
-            "No tickets yet.")], 3)
+            fetch("joxicode_support_tickets"), render, "No messages yet.")], 2)
 
     def show_admin_users():
         shell([header("Users"), *records(
@@ -501,7 +521,48 @@ def main(page: ft.Page):
             lambda x: card(text(x.get("username"), bold=True),
                            text(x.get("full_name", ""), 13, MUTED),
                            text(x.get("role"), 12, BLUE)),
-            "No users yet.")], 4)
+            "No users yet.")], 3)
+
+    def reminders():
+        """(text, button label, action) for everything left halfway."""
+        if state["admin"]:
+            checks = [("joxicode_payment_submissions", "pending", "payment(s) to verify", show_admin_payments),
+                      ("joxicode_project_requests", "submitted", "project(s) to review", show_admin_projects)]
+            out = [(f"{n} {label}", "Open", go) for t, st, label, go in checks
+                   if (n := len(fetch(t, status=st)))]
+            n = len([t for t in fetch("joxicode_support_tickets") if not t.get("reply")])
+            return out + ([(f"{n} unanswered message(s)", "Open", show_admin_tickets)] if n else [])
+        return [(f"You chose {o['title']} but haven't paid yet.", "Continue",
+                 lambda o=o: show_payment(o)) for o in fetch("joxicode_orders", True, "unpaid")]
+
+    def reminder_cards():
+        return [card(text(msg, bold=True), button(label, go)) for msg, label, go in reminders()]
+
+    def show_projects():
+        def render(x):
+            return card(request_card(x), button("Pay deposit", lambda: purchase(
+                "project", f"{x.get('project_type')} deposit", 0), False))
+        shell([header("Projects"), button("Request a quote", show_quote, icon=I.ADD),
+               *records(fetch("joxicode_project_requests", True), render, "No projects yet.")], 3)
+
+    def show_operations():
+        unpaid = fetch("joxicode_orders", status="unpaid")
+        shell([header("Operations"),
+               button("Add lesson", lambda: publish("joxicode_lessons", "Lesson"), icon=I.SCHOOL),
+               button("Add ebook", lambda: publish("joxicode_ebooks", "Ebook"), icon=I.MENU_BOOK),
+               button("Project requests", show_admin_projects, icon=I.WORK),
+               button("Send notice or reminder", broadcast, False, I.CAMPAIGN),
+               button("Users", show_admin_users, False, I.PEOPLE),
+               header("Stopped before paying"),
+               *records(unpaid, lambda o: card(text(o["title"], bold=True), button(
+                   "Send reminder", lambda: notify([o["user_id"]], "Reminder",
+                   f"Complete your payment for {o['title']}."), False)), "No one right now.")], 3)
+
+    def notify(ids, title, message):
+        ids = ids or [u["id"] for u in fetch("joxicode_profiles") if u.get("role") != "admin"]
+        if ids:
+            insert("joxicode_notifications",
+                   [{"user_id": i, "title": title, "message": message} for i in ids], "Sent to users.")
 
     # ---------- startup ----------
     async def start():
