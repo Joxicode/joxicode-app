@@ -111,7 +111,7 @@ def main(page: ft.Page):
             return query.order("created_at", desc=True).limit(100).execute().data or []
         except Exception as exc:
             print(f"Fetch error ({table}):", exc)
-            toast("Could not load some records. Please try again.", True)
+            toast(f"Could not load {table}: {str(exc)[:90]}", True)
             return []
 
     def insert(table, payload, success, then=None):
