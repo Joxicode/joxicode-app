@@ -1001,73 +1001,105 @@ def main(page: ft.Page):
         shell([header(c["name"], "Update results"), card(spent, signups, button("Save", save))], 3)
 
     # ---------- finance ----------
-    def show_finance(account="All"):
+    def show_finance():
         try:
             data = (sb.table("joxicode_finance").select("*").order("entry_date", desc=True)
                     .limit(1000).execute().data or [])
         except Exception as exc:
             toast(f"Could not load finance: {str(exc)[:90]}", True)
             data = []
-        rows = [r for r in data if account == "All" or r["account"] == account.lower()]
 
-        def total(kind):
-            return sum(float(r["amount"] or 0) for r in rows if r["kind"] == kind)
+        def bucket(r):
+            return "venture" if r["kind"] == "income" else "reserve" if r["kind"] in ("asset", "dividend") else "expense"
 
-        income, expense, gifts, dividends = total("income"), total("expense"), total("giveaway"), total("dividend")
-        assets = [r for r in rows if r["kind"] == "asset"]
-        cost = sum(float(r["amount"] or 0) for r in assets)
-        value = sum(float(r.get("current_value") or r["amount"] or 0) for r in assets)
-        growth = (value - cost) / cost * 100 if cost else 0
+        groups = {k: [r for r in data if bucket(r) == k] for k in ("venture", "reserve", "expense")}
+
+        def amount(r):
+            return float(r["amount"] or 0)
+
+        def gift(r):
+            return r["kind"] == "giveaway" or r["account"] == "giveaway"
+
+        venture = sum(amount(r) for r in groups["venture"])
+        saved = sum(amount(r) for r in groups["reserve"])
+        reserve = sum(float(r.get("current_value") or r["amount"] or 0) for r in groups["reserve"])
+        gifts = sum(amount(r) for r in groups["expense"] if gift(r))
+        business = sum(amount(r) for r in groups["expense"] if r["account"] == "business" and not gift(r))
+        personal = sum(amount(r) for r in groups["expense"] if r["account"] == "personal" and not gift(r))
+        spent = sum(amount(r) for r in groups["expense"])
+
+        def line(label, value):
+            return ft.Row([text(label, 13, MUTED), ft.Text(money(value), size=14, weight=ft.FontWeight.BOLD,
+                           color=NAVY, no_wrap=True)], alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
+
+        def total_card(title, value, color, *lines):
+            return card(text(title, 13, MUTED), ft.Text(money(value), size=24, weight=ft.FontWeight.BOLD,
+                                                        color=color, no_wrap=True), *lines)
 
         def delete(r):
             try:
                 sb.table("joxicode_finance").delete().eq("id", r["id"]).execute()
             except Exception as exc:
                 return toast(f"Could not delete: {exc}", True)
-            show_finance(account)
+            show_finance()
 
         def entry(r):
-            return card(text(f"{r['kind'].title()}: {money(r['amount'])}", bold=True),
-                        text(f"{r['account'].title()}, {r.get('category') or ''} {r.get('party') or ''}", 13, MUTED),
+            tag = " / ".join(p for p in [r.get("category"), r.get("party")] if p) or r["kind"].title()
+            return card(line(tag, amount(r)),
                         text(f"{r.get('note') or ''} ({r['entry_date']})", 12, MUTED),
                         button("Delete", lambda: delete(r), False))
 
-        filters = ft.Row([button(a, lambda a=a: show_finance(a), a == account)
-                          for a in ["All", "Business", "Personal"]])
-        adds = [("Income", "income"), ("Expense", "expense"), ("Giveaway", "giveaway"),
-                ("Asset or investment", "asset"), ("Dividend", "dividend")]
-        shell([header("Finance", f"Showing: {account}"), filters,
-               ft.ResponsiveRow([stat(I.TRENDING_UP, "Income", short(income)),
-                                 stat(I.TRENDING_DOWN, "Expenses", short(expense)),
-                                 stat(I.VOLUNTEER_ACTIVISM, "Giveaways", short(gifts)),
-                                 stat(I.SAVINGS, "Net cash", short(income + dividends - expense - gifts)),
-                                 stat(I.BUSINESS_CENTER, "Assets value", short(value)),
-                                 stat(I.SHOW_CHART, "Asset growth", f"{growth:.1f}%"),
-                                 stat(I.PAID, "Dividends", short(dividends))]),
-               *[button(f"Add {n.lower()}", lambda k=k: add_finance(k), False) for n, k in adds],
-               header("Recent entries"), *records(rows[:30], entry, "No entries yet.")], 3)
+        def section(key, add_label):
+            return [button(add_label, lambda: add_entry(key), icon=I.ADD),
+                    *records(groups[key][:8], entry, "Nothing here yet.")]
 
-    def add_finance(kind):
-        account = dropdown("Account", ["Business", "Personal"])
-        account.value = "Business"
-        category = field("Category (sales, rent, school fees, shares...)")
-        party = dropdown("Given to", ["Family", "Customers", "Charity", "Other"]) if kind == "giveaway" else None
-        amount = field("Amount (₦)" if kind != "asset" else "Amount invested (₦)", I.PAYMENTS)
-        current = field("Current value (₦)") if kind == "asset" else None
-        note = field("Note", lines=2)
+        shell([header("Finance", "Venture in, reserve saved, expenses out."),
+               total_card("Net (venture minus expenses)", venture - spent, GREEN if venture >= spent else RED),
+               total_card("VENTURE: lessons, ebooks, projects and deals", venture, BLUE),
+               *section("venture", "Add venture income"),
+               total_card("RESERVE: savings and investments", reserve, NAVY, line("Amount put in", saved)),
+               *section("reserve", "Add to reserve"),
+               total_card("EXPENSE", spent, RED, line("Business", business), line("Personal", personal),
+                          line("Giveaways (family, charity, other)", gifts)),
+               *section("expense", "Add expense")], 3)
+
+    def add_entry(bucket):
+        names = {"venture": ["Lesson", "Ebook", "Project", "Offline deal", "Other"],
+                 "reserve": ["Savings", "Investment", "Dividend"], "expense": ["Business", "Personal", "Giveaway"]}
+        kind = dropdown({"venture": "Income from", "reserve": "Type", "expense": "Expense type"}[bucket], names[bucket])
+        kind.value = names[bucket][0]
+        given = dropdown("Given to (giveaways only)", ["Family", "Charity", "Other"]) if bucket == "expense" else None
+        category = field("What for (rent, school fees, client name...)") if bucket == "expense" else None
+        amount = field("Amount (₦)", I.PAYMENTS)
+        current = field("Current value (₦, optional)") if bucket == "reserve" else None
+        when, note = field("Date (YYYY-MM-DD, optional)"), field("Note", lines=2)
 
         def save():
             value = parse_amount(amount.value)
             if not value or value <= 0:
                 return toast("Enter a valid amount.", True)
-            insert("joxicode_finance", {
-                "kind": kind, "account": (account.value or "Business").lower(),
-                "category": category.value, "party": party.value if party else None,
-                "amount": value, "current_value": parse_amount(current.value) if current else None,
-                "note": note.value, "created_by": uid()}, "Saved.", show_finance)
+            data = {"amount": value, "note": note.value, "created_by": uid()}
+            if bucket == "venture":
+                data.update(kind="income", account="business", category=kind.value)
+            elif bucket == "reserve":
+                data.update(kind="dividend" if kind.value == "Dividend" else "asset", account="reserve",
+                            category=kind.value, current_value=parse_amount(current.value))
+            else:
+                if kind.value == "Giveaway" and not given.value:
+                    return toast("Choose who it was given to.", True)
+                data.update(kind="expense", account=kind.value.lower(), category=category.value,
+                            party=given.value if kind.value == "Giveaway" else None)
+            if when.value:
+                try:
+                    datetime.strptime(when.value.strip(), "%Y-%m-%d")
+                except ValueError:
+                    return toast("Write the date like 2026-12-18.", True)
+                data["entry_date"] = when.value.strip()
+            insert("joxicode_finance", data, "Saved.", show_finance)
 
-        shell([header(f"Add {kind}"), card(*[c for c in [account, category, party, amount, current, note]
-                                             if c is not None], button("Save", save))], 3)
+        shell([header({"venture": "Add venture income", "reserve": "Add to reserve", "expense": "Add expense"}[bucket]),
+               card(*[c for c in [kind, given, category, amount, current, when, note] if c is not None],
+                    button("Save", save))], 3)
 
     def link_button(label, url, icon=None):
         # a real link button: browsers block links opened from background code
