@@ -131,11 +131,17 @@ def main(page: ft.Page):
         control.animate_offset = ft.Animation(350, ft.AnimationCurve.EASE_OUT)
 
         async def play():
-            await asyncio.sleep(0.05)
-            control.opacity, control.offset = 1, ft.Offset(0, 0)
-            control.update()
+            try:
+                await asyncio.sleep(0.05)
+                control.opacity, control.offset = 1, ft.Offset(0, 0)
+                control.update()
+            except Exception:
+                pass  # the visitor left or reloaded; nothing to animate
 
-        page.run_task(play)
+        try:
+            page.run_task(play)
+        except Exception:
+            pass
 
     def screen(control, bg=BG):
         page.controls.clear()
@@ -312,7 +318,7 @@ def main(page: ft.Page):
         mine = fetch("joxicode_orders", True)
         shell([ft.Container(gradient=gradient(), border_radius=22, padding=18, content=column(
                    [hero(240), text("Pick up where you left off", 19, WHITE, True)])),
-               *reminder_cards()[:3],
+               *promo_cards(), *reminder_cards()[:3],
                header("My learning and purchases"),
                *records([o for o in mine if o["status"] != "unpaid"], lambda o: card(
                    text(o["title"], bold=True),
@@ -599,6 +605,8 @@ def main(page: ft.Page):
                button("Sessions and videos", show_content, icon=I.VIDEOCAM),
                button("Project requests", show_admin_projects, icon=I.WORK),
                button("Send notice or reminder", broadcast, False, I.CAMPAIGN),
+               button("Ads and promotions", show_ads, False, I.ADS_CLICK),
+               button("Finance", show_finance, False, I.ACCOUNT_BALANCE),
                button("Users", show_admin_users, False, I.PEOPLE),
                header("Stopped before paying"),
                *records(unpaid, lambda o: card(text(o["title"], bold=True), button(
@@ -753,6 +761,146 @@ def main(page: ft.Page):
                  for i, t in enumerate(sessions, 1)] or [card(text("Sessions are coming soon.", color=MUTED))]
         shell(rows + [button("Back to lessons", lambda: show_catalog("joxicode_lessons"), False)], 1)
 
+
+    # ---------- ads and promotions ----------
+    def promo_cards():
+        try:
+            rows = (sb.table("joxicode_campaigns").select("*").eq("active", True)
+                    .eq("show_in_app", True).execute().data or [])
+        except Exception:
+            return []
+        return [ft.Container(column([text(c["name"], 17, WHITE, True),
+                                     text(c.get("message") or "", 13, "#D9E8FA")]),
+                             gradient=gradient(), padding=18, border_radius=20) for c in rows[:2]]
+
+    def show_ads():
+        base = env("APP_URL")
+
+        def render(c):
+            spent, signups = float(c.get("spent") or 0), int(c.get("signups") or 0)
+            link = f"{base}/?ref={c['id']}" if base else "Set APP_URL in Render to get tracking links."
+            cost = money(spent / signups) if signups else "n/a"
+            return card(text(c["name"], 17, bold=True),
+                        text(f"{c['channel']}  |  {'Running' if c.get('active') else 'Paused'}", 12, BLUE),
+                        text(f"Budget {money(c.get('budget'))}, spent {money(spent)}", 13, MUTED),
+                        text(f"{signups} sign-ups, cost per sign-up {cost}", 13, MUTED),
+                        ft.Text(f"{c.get('message') or ''} {link}", size=12, selectable=True),
+                        button("Update results", lambda: edit_campaign(c), False),
+                        button("Pause" if c.get("active") else "Resume", lambda: toggle_campaign(c), False))
+
+        shell([header("Ads and promotions", "Plan campaigns, track results, show banners in the app."),
+               button("New campaign", new_campaign, icon=I.ADD),
+               *records(fetch("joxicode_campaigns"), render, "No campaigns yet.")], 3)
+
+    def toggle_campaign(c):
+        try:
+            sb.table("joxicode_campaigns").update({"active": not c.get("active")}).eq("id", c["id"]).execute()
+        except Exception as exc:
+            return toast(f"Could not update: {exc}", True)
+        show_ads()
+
+    def new_campaign():
+        name, message = field("Campaign name"), field("Ad message", lines=3)
+        channel = dropdown("Channel", ["Facebook", "Instagram", "WhatsApp status", "TikTok",
+                                       "Google", "Flyer or offline", "In-app only"])
+        budget = field("Budget (₦)", I.PAYMENTS)
+        banner = ft.Switch(label="Show as a banner inside the app", value=True)
+
+        def save():
+            if not name.value or not channel.value or not message.value:
+                return toast("Enter a name, channel and message.", True)
+            insert("joxicode_campaigns", {
+                "name": name.value.strip(), "channel": channel.value, "message": message.value.strip(),
+                "budget": parse_amount(budget.value) or 0, "show_in_app": banner.value,
+                "active": True, "created_by": uid()}, "Campaign created.", show_ads)
+
+        shell([header("New campaign"), card(name, channel, message, budget, banner,
+                                            button("Create campaign", save))], 3)
+
+    def edit_campaign(c):
+        spent, signups = field("Amount spent so far (₦)"), field("Sign-ups from this campaign")
+        spent.value, signups.value = str(c.get("spent") or 0), str(c.get("signups") or 0)
+
+        def save():
+            try:
+                sb.table("joxicode_campaigns").update({
+                    "spent": parse_amount(spent.value) or 0,
+                    "signups": int(parse_amount(signups.value) or 0)}).eq("id", c["id"]).execute()
+            except Exception as exc:
+                return toast(f"Could not save: {exc}", True)
+            show_ads()
+
+        shell([header(c["name"], "Update results"), card(spent, signups, button("Save", save))], 3)
+
+    # ---------- finance ----------
+    def show_finance(account="All"):
+        try:
+            data = (sb.table("joxicode_finance").select("*").order("entry_date", desc=True)
+                    .limit(1000).execute().data or [])
+        except Exception as exc:
+            toast(f"Could not load finance: {str(exc)[:90]}", True)
+            data = []
+        rows = [r for r in data if account == "All" or r["account"] == account.lower()]
+
+        def total(kind):
+            return sum(float(r["amount"] or 0) for r in rows if r["kind"] == kind)
+
+        income, expense, gifts, dividends = total("income"), total("expense"), total("giveaway"), total("dividend")
+        assets = [r for r in rows if r["kind"] == "asset"]
+        cost = sum(float(r["amount"] or 0) for r in assets)
+        value = sum(float(r.get("current_value") or r["amount"] or 0) for r in assets)
+        growth = (value - cost) / cost * 100 if cost else 0
+
+        def delete(r):
+            try:
+                sb.table("joxicode_finance").delete().eq("id", r["id"]).execute()
+            except Exception as exc:
+                return toast(f"Could not delete: {exc}", True)
+            show_finance(account)
+
+        def entry(r):
+            return card(text(f"{r['kind'].title()}: {money(r['amount'])}", bold=True),
+                        text(f"{r['account'].title()}, {r.get('category') or ''} {r.get('party') or ''}", 13, MUTED),
+                        text(f"{r.get('note') or ''} ({r['entry_date']})", 12, MUTED),
+                        button("Delete", lambda: delete(r), False))
+
+        filters = ft.Row([button(a, lambda a=a: show_finance(a), a == account)
+                          for a in ["All", "Business", "Personal"]])
+        adds = [("Income", "income"), ("Expense", "expense"), ("Giveaway", "giveaway"),
+                ("Asset or investment", "asset"), ("Dividend", "dividend")]
+        shell([header("Finance", f"Showing: {account}"), filters,
+               ft.ResponsiveRow([stat(I.TRENDING_UP, "Income", money(income)),
+                                 stat(I.TRENDING_DOWN, "Expenses", money(expense)),
+                                 stat(I.VOLUNTEER_ACTIVISM, "Giveaways", money(gifts)),
+                                 stat(I.SAVINGS, "Net cash", money(income + dividends - expense - gifts)),
+                                 stat(I.BUSINESS_CENTER, "Assets value", money(value)),
+                                 stat(I.SHOW_CHART, "Asset growth", f"{growth:.1f}%"),
+                                 stat(I.PAID, "Dividends", money(dividends))]),
+               *[button(f"Add {n.lower()}", lambda k=k: add_finance(k), False) for n, k in adds],
+               header("Recent entries"), *records(rows[:30], entry, "No entries yet.")], 3)
+
+    def add_finance(kind):
+        account = dropdown("Account", ["Business", "Personal"])
+        account.value = "Business"
+        category = field("Category (sales, rent, school fees, shares...)")
+        party = dropdown("Given to", ["Family", "Customers", "Charity", "Other"]) if kind == "giveaway" else None
+        amount = field("Amount (₦)" if kind != "asset" else "Amount invested (₦)", I.PAYMENTS)
+        current = field("Current value (₦)") if kind == "asset" else None
+        note = field("Note", lines=2)
+
+        def save():
+            value = parse_amount(amount.value)
+            if not value or value <= 0:
+                return toast("Enter a valid amount.", True)
+            insert("joxicode_finance", {
+                "kind": kind, "account": (account.value or "Business").lower(),
+                "category": category.value, "party": party.value if party else None,
+                "amount": value, "current_value": parse_amount(current.value) if current else None,
+                "note": note.value, "created_by": uid()}, "Saved.", show_finance)
+
+        shell([header(f"Add {kind}"), card(*[c for c in [account, category, party, amount, current, note]
+                                             if c is not None], button("Save", save))], 3)
+
     # ---------- startup ----------
     async def start():
         brand_screen(logo_control(128))  # startup screen
@@ -760,7 +908,10 @@ def main(page: ft.Page):
         brand_screen(hero(320), logo_with_brand(72),  # splash screen
                      ft.ProgressBar(width=180, color=CYAN))
         await asyncio.sleep(2)
-        show_auth()
+        try:
+            show_auth()
+        except Exception as exc:
+            print("Visitor disconnected during startup:", exc)
 
     page.run_task(start)
 
