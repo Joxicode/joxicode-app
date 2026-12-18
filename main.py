@@ -291,16 +291,16 @@ def main(page: ft.Page):
         kind = table[9:-1] if table else ""
         if lesson:
             rows.append(button("Open lesson", lambda: show_lesson(x)) if access else
-                        button(f"Learn online {money(price)}", lambda: purchase(kind, title, price)))
-            off, off_title = x.get("offline_price"), f"{title} (offline class)"
+                        button(f"Learn online {money(price)}", lambda: purchase(kind, title, price, str(x["id"]))))
+            off, off_title = x.get("offline_price"), f"Offline class: {title}"
             if off:
                 rows.append(text("Offline class confirmed", 13, GREEN, True) if off_title in paid else
                             button(f"Subscribe to offline class {money(off)}",
-                                   lambda: purchase("class", off_title, off), False))
+                                   lambda: purchase("offline", off_title, off, str(x["id"])), False))
         elif table:
             rows.append(button("Read or download", lambda: open_url(x["file_url"]) if x.get("file_url")
                                else toast("The file is coming soon.")) if access else
-                        button(f"Choose and pay {money(price)}", lambda: purchase(kind, title, price)))
+                        button(f"Choose and pay {money(price)}", lambda: purchase(kind, title, price, str(x["id"]))))
         return card(*rows)
 
     def request_card(x):
