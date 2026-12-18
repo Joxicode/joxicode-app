@@ -353,8 +353,7 @@ def main(page: ft.Page):
                             button(f"Subscribe to offline class {money(off)}",
                                    lambda: purchase("offline", off_title, off, str(x["id"])), False))
         elif table:
-            rows.append(button("Read or download", lambda: open_url(x["file_url"]) if x.get("file_url")
-                               else toast("The file is coming soon.")) if access else
+            rows.append(link_button("Read or download", x["file_url"], I.MENU_BOOK) if x.get("file_url") else button("Read or download", lambda: toast("The file is coming soon.")) if access else
                         button(f"Choose and pay {money(price)}", lambda: purchase(kind, title, price, str(x["id"]))))
         return card(*rows)
 
@@ -804,7 +803,7 @@ def main(page: ft.Page):
 
         rows = [header(x.get("title"), x.get("level", ""))]
         if x.get("video_url"):
-            rows.append(button("Watch lesson video", lambda: open_url(x["video_url"]), icon=I.PLAY_CIRCLE))
+            rows.append(link_button("Watch lesson video", x["video_url"], I.PLAY_CIRCLE))
         rows += [text(x.get("description", ""), 13, MUTED), header("Sessions"), bar]
         rows += [card(ft.Checkbox(label=f"Session {i}: {t}", on_change=tick(i)))
                  for i, t in enumerate(sessions, 1)] or [card(text("Sessions are coming soon.", color=MUTED))]
@@ -815,12 +814,21 @@ def main(page: ft.Page):
     def promo_cards():
         try:
             rows = (sb.table("joxicode_campaigns").select("*").eq("active", True)
-                    .eq("show_in_app", True).execute().data or [])
+                    .eq("show_in_app", True).order("created_at", desc=True).limit(3).execute().data or [])
         except Exception:
             return []
-        return [ft.Container(column([text(c["name"], 17, WHITE, True),
-                                     text(c.get("message") or "", 13, "#D9E8FA")]),
-                             gradient=gradient(), padding=18, border_radius=20) for c in rows[:2]]
+        cards = []
+        for c in rows:
+            parts = []
+            if c.get("image_url"):
+                parts.append(ft.Image(src=c["image_url"], height=150, fit=ft.BoxFit.COVER, border_radius=14))
+            parts += [text(c["name"], 18, WHITE, True), text(c.get("message") or "", 14, "#D9E8FA")]
+            if c.get("description"):
+                parts.append(text(c["description"], 12, "#AFC8E8"))
+            if c.get("video_url"):
+                parts.append(link_button("Watch video", c["video_url"], I.PLAY_CIRCLE))
+            cards.append(ft.Container(column(parts), gradient=gradient(), padding=16, border_radius=22))
+        return cards
 
     def show_ads():
         base = env("APP_URL")
@@ -828,18 +836,33 @@ def main(page: ft.Page):
         def render(c):
             spent, signups = float(c.get("spent") or 0), int(c.get("signups") or 0)
             link = f"{base}/?ref={c['id']}" if base else "Set APP_URL in Render to get tracking links."
-            cost = money(spent / signups) if signups else "n/a"
-            return card(text(c["name"], 17, bold=True),
-                        text(f"{c['channel']}  |  {'Active' if c.get('active') else 'Paused'}", 12, BLUE),
-                        text("Showing as a banner on every user's Home screen." if c.get("show_in_app") and c.get("active")
-                             else f"Not shown inside the app. Post it yourself on {c['channel']}.", 12, GREEN),
-                        text(f"Budget {money(c.get('budget'))}, spent {money(spent)}", 13, MUTED),
-                        text(f"{signups} sign-ups, cost per sign-up {cost}", 13, MUTED),
-                        ft.Text(f"{c.get('message') or ''} {link}", size=12, selectable=True),
-                        button("Share on WhatsApp", lambda: open_url("https://wa.me/?text=" + urllib.parse.quote(
-                            f"{c.get('message') or ''} {link}")), False, I.SHARE),
-                        button("Update results", lambda: edit_campaign(c), False),
-                        button("Pause" if c.get("active") else "Resume", lambda: toggle_campaign(c), False))
+            share = " ".join(p for p in [c.get("message"), link, c.get("video_url") or c.get("image_url")] if p)
+            q, enc = urllib.parse.quote, urllib.parse.quote(share)
+            where = {
+                "WhatsApp status": [("Share on WhatsApp", f"https://wa.me/?text={enc}", I.SHARE)],
+                "Facebook": [("Share on Facebook", f"https://www.facebook.com/sharer/sharer.php?u={q(link)}&quote={q(c.get('message') or '')}", I.SHARE),
+                             ("Open Facebook Ads Manager", "https://www.facebook.com/adsmanager", I.ADS_CLICK)],
+                "Instagram": [("Open Instagram", "https://www.instagram.com/", I.PHOTO_CAMERA)],
+                "TikTok": [("Open TikTok upload", "https://www.tiktok.com/upload", I.VIDEOCAM)],
+                "Google": [("Open Google Ads", "https://ads.google.com/", I.ADS_CLICK)],
+            }.get(c["channel"], [])
+            if c["channel"] != "WhatsApp status":
+                where.append(("Send on WhatsApp", f"https://wa.me/?text={enc}", I.SHARE))
+            shown = bool(c.get("show_in_app") and c.get("active"))
+            return card(
+                *([ft.Image(src=c["image_url"], height=140, fit=ft.BoxFit.COVER, border_radius=12)]
+                  if c.get("image_url") else []),
+                text(c["name"], 17, bold=True),
+                text(f"{c['channel']}  |  {'Active' if c.get('active') else 'Paused'}", 12, BLUE),
+                text("Showing as a banner on every user's Home screen." if shown
+                     else f"Not shown inside the app. Post it yourself on {c['channel']}.", 12, GREEN),
+                text(c.get("description") or "", 13, MUTED),
+                text(f"Budget {money(c.get('budget'))}, spent {money(spent)}", 13, MUTED),
+                text(f"{signups} sign-ups, cost per sign-up {money(spent / signups) if signups else 'n/a'}", 13, MUTED),
+                ft.Text(share, size=12, selectable=True),
+                *[link_button(n, u, i) for n, u, i in where],
+                button("Update results", lambda: edit_campaign(c), False),
+                button("Pause" if c.get("active") else "Resume", lambda: toggle_campaign(c), False))
 
         shell([header("Ads and promotions", "Plan campaigns, track results, show banners in the app."),
                button("New campaign", new_campaign, icon=I.ADD),
@@ -853,22 +876,28 @@ def main(page: ft.Page):
         show_ads()
 
     def new_campaign():
-        name, message = field("Campaign name"), field("Ad message", lines=3)
+        name, message = field("Campaign name"), field("Short ad message", lines=2)
+        description = field("Description (what people get, why join)", lines=4)
         channel = dropdown("Channel", ["Facebook", "Instagram", "WhatsApp status", "TikTok",
                                        "Google", "Flyer or offline", "In-app only"])
         budget = field("Budget (₦)", I.PAYMENTS)
+        image, image_row = media_field("Campaign image link", ["png", "jpg", "jpeg", "webp"])
+        video, video_row = media_field("Campaign video link", ["mp4", "mov", "webm"])
         banner = ft.Switch(label="Show as a banner inside the app", value=True)
 
         def save():
             if not name.value or not channel.value or not message.value:
-                return toast("Enter a name, channel and message.", True)
+                return toast("Enter a name, channel and short message.", True)
             insert("joxicode_campaigns", {
                 "name": name.value.strip(), "channel": channel.value, "message": message.value.strip(),
-                "budget": parse_amount(budget.value) or 0, "show_in_app": banner.value,
-                "active": True, "created_by": uid()}, "Campaign created.", show_ads)
+                "description": description.value, "image_url": image.value or None,
+                "video_url": video.value or None, "budget": parse_amount(budget.value) or 0,
+                "show_in_app": banner.value, "active": True, "created_by": uid()},
+                "Campaign created.", show_ads)
 
-        shell([header("New campaign"), card(name, channel, message, budget, banner,
-                                            button("Create campaign", save))], 3)
+        shell([header("New campaign", "Add a picture or video so it looks inviting."),
+               card(name, channel, message, description, image_row, video_row, budget, banner,
+                    button("Create campaign", save))], 3)
 
     def edit_campaign(c):
         spent, signups = field("Amount spent so far (₦)"), field("Sign-ups from this campaign")
@@ -953,6 +982,12 @@ def main(page: ft.Page):
 
         shell([header(f"Add {kind}"), card(*[c for c in [account, category, party, amount, current, note]
                                              if c is not None], button("Save", save))], 3)
+
+    def link_button(label, url, icon=None):
+        # a real link button: browsers block links opened from background code
+        return ft.Button(content=text(label, color=NAVY, bold=True), icon=icon, url=url,
+                         style=ft.ButtonStyle(bgcolor="#E8F0FC", icon_color=NAVY,
+                                              shape=ft.RoundedRectangleBorder(radius=14), padding=16))
 
     # ---------- startup ----------
     async def start():
