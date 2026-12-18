@@ -1,6 +1,9 @@
 import asyncio
+import inspect
 import mimetypes
 import os
+import sys
+import urllib.parse
 import uuid
 from datetime import datetime, timezone
 
@@ -14,6 +17,8 @@ from logo import (BLUE, CYAN, NAME, NAVY, WHITE, gradient, hero,
 load_dotenv()
 MUTED, BG, RED, GREEN = "#64748B", "#F4F7FB", "#B42318", "#126B45"
 I = ft.Icons
+ROOT_SCREENS = {"show_home", "show_catalog", "show_projects", "show_account", "show_admin",
+                "show_admin_payments", "show_admin_tickets", "show_operations"}
 
 
 def env(key, default=""):
@@ -25,6 +30,14 @@ def money(value):
         return f"₦{float(value):,.2f}"
     except (TypeError, ValueError):
         return f"₦{value}"
+
+
+def short(value):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"₦{v / 1e6:,.2f}M" if abs(v) >= 1e6 else f"₦{v:,.0f}"
 
 
 def parse_amount(text):
@@ -46,6 +59,7 @@ def main(page: ft.Page):
         print("Supabase connection error:", exc)
     picker = ft.FilePicker()
     page.services.append(picker)
+    screens = {}
     state = {"user": None, "profile": {}, "admin": False}
 
     # ---------- components ----------
@@ -91,13 +105,16 @@ def main(page: ft.Page):
         return ft.Column(rows, spacing=4)
 
     def stat(icon, label, value):
-        return ft.Container(card(ft.Icon(icon, color=BLUE), text(value, 24, bold=True),
+        return ft.Container(card(ft.Icon(icon, color=BLUE), ft.Text(str(value), size=20, weight=ft.FontWeight.BOLD, color=NAVY, no_wrap=True),
                                  text(label, 12, MUTED)), col=6)
 
     def records(items, render, empty):
         return [render(x) for x in items] or [card(text(empty, color=MUTED))]
 
     # ---------- data ----------
+    def members():
+        return [u for u in fetch("joxicode_profiles") if u.get("app_member")]
+
     def uid():
         return getattr(state["user"], "id", None)
 
@@ -157,6 +174,18 @@ def main(page: ft.Page):
         screen(box, NAVY)
         reveal(box.content)
 
+    def go_back():
+        hist = state.get("history", [])
+        if len(hist) < 2:
+            return
+        hist.pop()
+        name, args = hist[-1]
+        state["back"] = True
+        try:
+            screens[name](*args)
+        finally:
+            state.pop("back", None)
+
     def shell(controls, tab=0):
         admin = state["admin"]
         if admin:
@@ -192,6 +221,21 @@ def main(page: ft.Page):
                 icon(I.SUPPORT_AGENT, "Support",
                      show_admin_tickets if admin else show_support),
             ]))
+        caller = sys._getframe(1)
+        name, hist = caller.f_code.co_name, state.setdefault("history", [])
+        if name in screens:  # remember this screen so Back can reopen it exactly
+            code = caller.f_code
+            entry = (name, tuple(caller.f_locals[v] for v in code.co_varnames[:code.co_argcount]))
+            if state.pop("back", False):
+                pass
+            elif name in ROOT_SCREENS:
+                hist[:] = [entry]
+            elif not (hist and hist[-1] == entry):
+                hist.append(entry)
+        if len(hist) > 1:
+            controls = [ft.TextButton(
+                content=ft.Row([ft.Icon(I.ARROW_BACK, color=BLUE), text("Back", 15, BLUE, True)], tight=True),
+                on_click=lambda e: go_back())] + list(controls)
         body = ft.Container(column(controls, scroll=ft.ScrollMode.AUTO),
                             expand=True, padding=16)
         screen(ft.SafeArea(expand=True, content=ft.Column([top, body], spacing=0)))
@@ -263,6 +307,11 @@ def main(page: ft.Page):
                         "username": meta.get("username") or user.email.split("@")[0],
                         "full_name": meta.get("full_name", "")}
                 sb.table("joxicode_profiles").upsert(data).execute()
+            if not data.get("app_member"):
+                try:
+                    sb.table("joxicode_profiles").update({"app_member": True}).eq("id", user.id).execute()
+                except Exception as exc:
+                    print("Member mark error:", exc)
             if not data.get("is_active", True):
                 logout()
                 return toast("This account is disabled. Contact Joxicode support.", True)
@@ -454,7 +503,7 @@ def main(page: ft.Page):
         tables = [(I.PEOPLE, "Users", "profiles"), (I.PAYMENTS, "Payments", "payment_submissions"),
                   (I.WORK, "Projects", "project_requests"), (I.FORUM, "Messages", "support_tickets")]
         shell([header("Control centre", "What needs your attention."),
-               ft.ResponsiveRow([stat(g, n, len(fetch("joxicode_" + t))) for g, n, t in tables]),
+               ft.ResponsiveRow([stat(g, n, len(members() if t == "profiles" else fetch("joxicode_" + t))) for g, n, t in tables]),
                *reminder_cards()])
 
     def publish(table, label):
@@ -489,7 +538,7 @@ def main(page: ft.Page):
         title, message = field("Title"), field("Message", lines=3)
         who = dropdown("Send to", ["All users"])
         who.options += [ft.DropdownOption(key=u["id"], text=u.get("username"))
-                        for u in fetch("joxicode_profiles") if u.get("role") != "admin"]
+                        for u in members() if u.get("role") != "admin"]
         who.value = to or "All users"
 
         def send():
@@ -556,7 +605,7 @@ def main(page: ft.Page):
 
     def show_admin_users():
         shell([header("Users"), *records(
-            fetch("joxicode_profiles"),
+            members(),
             lambda x: card(text(x.get("username"), bold=True),
                            text(x.get("full_name", ""), 13, MUTED),
                            text(x.get("role"), 12, BLUE)),
@@ -614,7 +663,7 @@ def main(page: ft.Page):
                    f"Complete your payment for {o['title']}."), False)), "No one right now.")], 3)
 
     def notify(ids, title, message):
-        ids = ids or [u["id"] for u in fetch("joxicode_profiles") if u.get("role") != "admin"]
+        ids = ids or [u["id"] for u in members() if u.get("role") != "admin"]
         if ids:
             insert("joxicode_notifications",
                    [{"user_id": i, "title": title, "message": message} for i in ids], "Sent to users.")
@@ -781,10 +830,14 @@ def main(page: ft.Page):
             link = f"{base}/?ref={c['id']}" if base else "Set APP_URL in Render to get tracking links."
             cost = money(spent / signups) if signups else "n/a"
             return card(text(c["name"], 17, bold=True),
-                        text(f"{c['channel']}  |  {'Running' if c.get('active') else 'Paused'}", 12, BLUE),
+                        text(f"{c['channel']}  |  {'Active' if c.get('active') else 'Paused'}", 12, BLUE),
+                        text("Showing as a banner on every user's Home screen." if c.get("show_in_app") and c.get("active")
+                             else f"Not shown inside the app. Post it yourself on {c['channel']}.", 12, GREEN),
                         text(f"Budget {money(c.get('budget'))}, spent {money(spent)}", 13, MUTED),
                         text(f"{signups} sign-ups, cost per sign-up {cost}", 13, MUTED),
                         ft.Text(f"{c.get('message') or ''} {link}", size=12, selectable=True),
+                        button("Share on WhatsApp", lambda: open_url("https://wa.me/?text=" + urllib.parse.quote(
+                            f"{c.get('message') or ''} {link}")), False, I.SHARE),
                         button("Update results", lambda: edit_campaign(c), False),
                         button("Pause" if c.get("active") else "Resume", lambda: toggle_campaign(c), False))
 
@@ -869,13 +922,13 @@ def main(page: ft.Page):
         adds = [("Income", "income"), ("Expense", "expense"), ("Giveaway", "giveaway"),
                 ("Asset or investment", "asset"), ("Dividend", "dividend")]
         shell([header("Finance", f"Showing: {account}"), filters,
-               ft.ResponsiveRow([stat(I.TRENDING_UP, "Income", money(income)),
-                                 stat(I.TRENDING_DOWN, "Expenses", money(expense)),
-                                 stat(I.VOLUNTEER_ACTIVISM, "Giveaways", money(gifts)),
-                                 stat(I.SAVINGS, "Net cash", money(income + dividends - expense - gifts)),
-                                 stat(I.BUSINESS_CENTER, "Assets value", money(value)),
+               ft.ResponsiveRow([stat(I.TRENDING_UP, "Income", short(income)),
+                                 stat(I.TRENDING_DOWN, "Expenses", short(expense)),
+                                 stat(I.VOLUNTEER_ACTIVISM, "Giveaways", short(gifts)),
+                                 stat(I.SAVINGS, "Net cash", short(income + dividends - expense - gifts)),
+                                 stat(I.BUSINESS_CENTER, "Assets value", short(value)),
                                  stat(I.SHOW_CHART, "Asset growth", f"{growth:.1f}%"),
-                                 stat(I.PAID, "Dividends", money(dividends))]),
+                                 stat(I.PAID, "Dividends", short(dividends))]),
                *[button(f"Add {n.lower()}", lambda k=k: add_finance(k), False) for n, k in adds],
                header("Recent entries"), *records(rows[:30], entry, "No entries yet.")], 3)
 
@@ -913,6 +966,7 @@ def main(page: ft.Page):
         except Exception as exc:
             print("Visitor disconnected during startup:", exc)
 
+    screens.update({k: v for k, v in locals().items() if inspect.isfunction(v)})
     page.run_task(start)
 
 
