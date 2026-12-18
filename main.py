@@ -335,6 +335,52 @@ def main(page: ft.Page):
             toast("You have unfinished items. Tap the alarm icon.")
 
     # ---------- client ----------
+    def stamp_pdf(data, owner):
+        """Put the buyer's name on every page, faintly across it and in the footer."""
+        from io import BytesIO
+        from pypdf import PdfReader, PdfWriter
+        from reportlab.pdfgen import canvas
+        owner = owner.encode("latin-1", "replace").decode("latin-1")
+        writer = PdfWriter()
+        for page_ in PdfReader(BytesIO(data)).pages:
+            w, h = float(page_.mediabox.width), float(page_.mediabox.height)
+            buf = BytesIO()
+            c = canvas.Canvas(buf, pagesize=(w, h))
+            c.saveState()
+            c.setFillColorRGB(0.45, 0.45, 0.45)
+            c.setFillAlpha(0.16)
+            c.setFont("Helvetica-Bold", max(14, w / 22))
+            c.translate(w / 2, h / 2)
+            c.rotate(45)
+            c.drawCentredString(0, 0, owner)
+            c.restoreState()
+            c.setFillAlpha(0.65)
+            c.setFont("Helvetica", 8)
+            c.drawCentredString(w / 2, 14, f"Licensed to {owner}. Sharing is not allowed.")
+            c.save()
+            buf.seek(0)
+            page_.merge_page(PdfReader(buf).pages[0])
+            writer.add_page(page_)
+        out = BytesIO()
+        writer.write(out)
+        return out.getvalue()
+
+    async def prepare_pdf(x):
+        try:
+            store = sb.storage.from_("joxicode-files")
+            data = await asyncio.to_thread(store.download, x["file_url"])
+            p = state["profile"]
+            owner = f"{p.get('full_name') or p.get('username')} ({getattr(state['user'], 'email', '')})"
+            stamped = await asyncio.to_thread(stamp_pdf, data, owner)
+            path = f"stamped/{uid()}/{x['id']}.pdf"
+            await asyncio.to_thread(store.upload, path, stamped,
+                                    {"content-type": "application/pdf", "upsert": "true"})
+            made = store.create_signed_url(path, 3600, {"download": True})
+            state.setdefault("pdf_links", {})[x["id"]] = made.get("signedURL") or made.get("signedUrl")
+        except Exception as exc:
+            return toast(f"Could not prepare the PDF: {str(exc)[:100]}", True)
+        show_catalog("joxicode_ebooks")
+
     def pdf_link(file):
         """A private PDF becomes a download link that works for one hour."""
         if not file or file.startswith("http"):
@@ -365,9 +411,17 @@ def main(page: ft.Page):
                                    lambda: purchase("offline", off_title, off, str(x["id"])), False))
         elif table:
             if access:
-                link = pdf_link(x.get("file_url"))
-                rows.append(link_button("Download PDF", link, I.DOWNLOAD) if link
-                            else text("Your PDF is being prepared. Check back soon.", 13, MUTED))
+                file, ready = x.get("file_url"), state.get("pdf_links", {}).get(x["id"])
+                if ready:
+                    rows.append(link_button("Download your copy", ready, I.DOWNLOAD))
+                elif file and file.startswith("http"):
+                    rows.append(link_button("Download PDF", file, I.DOWNLOAD))
+                elif file:
+                    rows += [button("Prepare my PDF", lambda: (toast("Preparing your copy, please wait..."),
+                                    page.run_task(prepare_pdf, x)), icon=I.DOWNLOAD),
+                             text("Your copy is stamped with your name and email. Sharing it is not allowed.", 11, MUTED)]
+                else:
+                    rows.append(text("Your PDF is being prepared. Check back soon.", 13, MUTED))
             else:
                 rows.append(button(f"Choose and pay {money(price)}", lambda: purchase(kind, title, price, str(x["id"]))))
         return card(*rows)
