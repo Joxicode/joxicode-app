@@ -335,6 +335,17 @@ def main(page: ft.Page):
             toast("You have unfinished items. Tap the alarm icon.")
 
     # ---------- client ----------
+    def pdf_link(file):
+        """A private PDF becomes a download link that works for one hour."""
+        if not file or file.startswith("http"):
+            return file
+        try:
+            made = sb.storage.from_("joxicode-files").create_signed_url(file, 3600, {"download": True})
+            return made.get("signedURL") or made.get("signedUrl")
+        except Exception as exc:
+            print("PDF link error:", exc)
+            return None
+
     def item_card(x, table=None):
         lesson, title, price = table == "joxicode_lessons", x.get("title"), x.get("price") or 0
         paid = state.get("paid", set())
@@ -354,9 +365,9 @@ def main(page: ft.Page):
                                    lambda: purchase("offline", off_title, off, str(x["id"])), False))
         elif table:
             if access:
-                rows.append(button("Read in app", lambda: show_learn(str(x["id"]), title, None, 2), icon=I.MENU_BOOK))
-                if x.get("file_url"):
-                    rows.append(link_button("Download PDF", x["file_url"], I.DOWNLOAD))
+                link = pdf_link(x.get("file_url"))
+                rows.append(link_button("Download PDF", link, I.DOWNLOAD) if link
+                            else text("Your PDF is being prepared. Check back soon.", 13, MUTED))
             else:
                 rows.append(button(f"Choose and pay {money(price)}", lambda: purchase(kind, title, price, str(x["id"]))))
         return card(*rows)
@@ -517,7 +528,7 @@ def main(page: ft.Page):
             "Lesson sessions, one per line", lines=5)
         media, media_row = media_field("Cover image link", ["png", "jpg", "jpeg", "webp"])
         live = field("Live class details for offline students (days, time, venue or meeting link)", lines=3)
-        attach, attach_row = media_field("Ebook file link (PDF)", ["pdf"])
+        attach, attach_row = media_field("Ebook PDF (kept private)", ["pdf"], private=True)
 
         def save():
             value, off = parse_amount(price.value), parse_amount(offline.value)
@@ -653,7 +664,7 @@ def main(page: ft.Page):
         shell([header("Operations"),
                button("Add lesson", lambda: publish("joxicode_lessons", "Lesson"), icon=I.SCHOOL),
                button("Add ebook", lambda: publish("joxicode_ebooks", "Ebook"), icon=I.MENU_BOOK),
-               button("Sessions and images", show_content, icon=I.IMAGE),
+               button("Lesson sessions and images", show_content, icon=I.IMAGE),
                button("Project requests", show_admin_projects, icon=I.WORK),
                button("Send notice or reminder", broadcast, False, I.CAMPAIGN),
                button("Ads and promotions", show_ads, False, I.ADS_CLICK),
@@ -726,8 +737,8 @@ def main(page: ft.Page):
         page.update()
 
     def show_content():
-        items = fetch("joxicode_lessons") + fetch("joxicode_ebooks")
-        shell([header("Sessions and chapters", "Add text and a picture to each one."), *records(items, lambda x: card(
+        items = fetch("joxicode_lessons")
+        shell([header("Lesson sessions", "Add text and a picture to each session."), *records(items, lambda x: card(
             text(x.get("title"), bold=True),
             button("Manage sessions", lambda x=x: show_item_sessions(x), False)), "Publish an item first.")], 3)
 
@@ -778,7 +789,7 @@ def main(page: ft.Page):
                 await result
         page.run_task(go)
 
-    def media_field(label, accept):
+    def media_field(label, accept, private=False):
         """A link box plus an Upload button that stores the file in Supabase Storage."""
         box = field(label, I.LINK)
         note = text("", 12, MUTED)
@@ -798,10 +809,10 @@ def main(page: ft.Page):
                 await asyncio.wait_for(done.wait(), 900)
                 path = os.path.join("uploads", name)
                 with open(path, "rb") as f:
-                    sb.storage.from_("joxicode-media").upload(name, f.read(), {
+                    sb.storage.from_("joxicode-files" if private else "joxicode-media").upload(name, f.read(), {
                         "content-type": mimetypes.guess_type(name)[0] or "application/octet-stream"})
                 os.remove(path)
-                box.value = sb.storage.from_("joxicode-media").get_public_url(name)
+                box.value = name if private else sb.storage.from_("joxicode-media").get_public_url(name)
                 note.value = "Uploaded."
             except Exception as exc:
                 note.value = f"Upload failed ({exc}). You can paste a link instead."
