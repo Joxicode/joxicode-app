@@ -453,7 +453,7 @@ def main(page: ft.Page):
 
     def publish(table, label):
         lesson = table == "joxicode_lessons"
-        title, price = field(f"{label} title"), field("Price (₦, 0 for a free demo)")
+        title, price = field(f"{label} title"), field("Price (₦)")
         category, description = field("Category / level (optional)"), field("Description", lines=3)
         offline, outline = field("Offline class price (₦, optional)"), field(
             "Lesson sessions, one per line", lines=5)
@@ -586,7 +586,10 @@ def main(page: ft.Page):
                    ("Online store", "Website / ecommerce", "A store with product pages, orders and bank transfer."),
                    ("School portal", "Web application", "Student records, results and fee tracking."),
                    ("Delivery app", "Mobile application", "Customers book, riders accept, admin tracks."),
-                   ("Business chatbot", "AI application / automation", "Answers customer questions and records leads.")]]], 3)
+                   ("Business chatbot", "AI application / automation", "Answers customer questions and records leads."),
+                   ("Booking system", "Web application", "Clients book appointments and get reminders."),
+                   ("Inventory and sales tracker", "Web application", "Stock, sales, debts and profit reports."),
+                   ("Church or NGO website", "Website / ecommerce", "Events, giving, members and announcements.")]]], 3)
 
     def show_operations():
         unpaid = fetch("joxicode_orders", status="unpaid")
