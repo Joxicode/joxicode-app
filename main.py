@@ -349,12 +349,16 @@ def main(page: ft.Page):
                         button(f"Learn online {money(price)}", lambda: purchase(kind, title, price, str(x["id"]))))
             off, off_title = x.get("offline_price"), f"Offline class: {title}"
             if off:
-                rows.append(text("Offline class confirmed", 13, GREEN, True) if off_title in paid else
-                            button(f"Subscribe to offline class {money(off)}",
+                rows.append(ft.Column([text("Live class confirmed", 13, GREEN, True), text(x.get("live_details") or "Schedule coming soon.", 13, MUTED)], spacing=4) if off_title in paid else
+                            button(f"Join live classes {money(off)}",
                                    lambda: purchase("offline", off_title, off, str(x["id"])), False))
         elif table:
-            rows.append(link_button("Read or download", x["file_url"], I.MENU_BOOK) if x.get("file_url") else button("Read or download", lambda: toast("The file is coming soon.")) if access else
-                        button(f"Choose and pay {money(price)}", lambda: purchase(kind, title, price, str(x["id"]))))
+            if access:
+                rows.append(button("Read in app", lambda: show_learn(str(x["id"]), title, None, 2), icon=I.MENU_BOOK))
+                if x.get("file_url"):
+                    rows.append(link_button("Download PDF", x["file_url"], I.DOWNLOAD))
+            else:
+                rows.append(button(f"Choose and pay {money(price)}", lambda: purchase(kind, title, price, str(x["id"]))))
         return card(*rows)
 
     def request_card(x):
@@ -439,7 +443,7 @@ def main(page: ft.Page):
                 "timeline": timeline.value, "details": details.value,
                 "status": "submitted"}, "Project request submitted.", show_home)
 
-        shell([header("Request a quote"),
+        shell([header("Request a project"),
                card(kind, budget, timeline, details, button("Submit request", submit))], 3)
 
     def show_support():
@@ -511,8 +515,8 @@ def main(page: ft.Page):
         category, description = field("Category / level (optional)"), field("Description", lines=3)
         offline, outline = field("Offline class price (₦, optional)"), field(
             "Lesson sessions, one per line", lines=5)
-        media, media_row = media_field("Lesson video link" if lesson else "Cover image link",
-                                       ["mp4", "mov", "webm"] if lesson else ["png", "jpg", "jpeg", "webp"])
+        media, media_row = media_field("Cover image link", ["png", "jpg", "jpeg", "webp"])
+        live = field("Live class details for offline students (days, time, venue or meeting link)", lines=3)
         attach, attach_row = media_field("Ebook file link (PDF)", ["pdf"])
 
         def save():
@@ -523,13 +527,14 @@ def main(page: ft.Page):
                     "description": description.value.strip(), "created_by": uid(), "is_published": True}
             if lesson:
                 data.update(level=data["category"] or "All levels", offline_price=off,
-                            content=outline.value, video_url=media.value or None)
+                            content=outline.value, cover_url=media.value or None,
+                            live_details=live.value or None)
             else:
                 data.update(cover_url=media.value or None, file_url=attach.value or None)
             insert(table, data, f"{label} added.",
                    lambda: notify([], f"New {label.lower()}", data["title"]))
 
-        extra = [offline, outline, media_row] if lesson else [media_row, attach_row]
+        extra = [offline, live, outline, media_row] if lesson else [media_row, attach_row]
         shell([header(f"Add {label.lower()}"), card(title, price, category, description, *extra,
                                                      button("Publish", save))], 3)
 
@@ -582,9 +587,8 @@ def main(page: ft.Page):
                *records(fetch("joxicode_payment_submissions"), render, "No payments yet.")], 1)
 
     def show_admin_projects():
-        shell([header("Project requests"), *records(
-            fetch("joxicode_project_requests"), lambda x: card(request_card(x), button(
-                "Send update", lambda: broadcast(x["user_id"]), False)), "No requests yet.")], 3)
+        shell([header("Project requests", "Quote, track and hand over."), *records(
+            fetch("joxicode_project_requests"), lambda x: project_card(x, True), "No requests yet.")], 3)
 
     def show_admin_tickets():
         def render(t):
@@ -630,11 +634,10 @@ def main(page: ft.Page):
 
     def show_projects():
         def render(x):
-            return card(request_card(x), button("Pay deposit", lambda: purchase(
-                "project", f"{x.get('project_type')} deposit", 0), False))
-        shell([header("Projects"), button("Request a quote", show_quote, icon=I.ADD),
+            return project_card(x)
+        shell([header("Projects"), button("Request a project", show_quote, icon=I.ADD),
                *records(fetch("joxicode_project_requests", True), render, "No projects yet."),
-               header("Example projects", "Tap one to start a quote."),
+               header("Example projects", "Tap one to start a request."),
                *[card(text(n, bold=True), text(d, 13, MUTED), button(
                    "Use this example", lambda k=k, d=d: show_quote(k, d), False)) for n, k, d in [
                    ("Online store", "Website / ecommerce", "A store with product pages, orders and bank transfer."),
@@ -650,7 +653,7 @@ def main(page: ft.Page):
         shell([header("Operations"),
                button("Add lesson", lambda: publish("joxicode_lessons", "Lesson"), icon=I.SCHOOL),
                button("Add ebook", lambda: publish("joxicode_ebooks", "Ebook"), icon=I.MENU_BOOK),
-               button("Sessions and videos", show_content, icon=I.VIDEOCAM),
+               button("Sessions and images", show_content, icon=I.IMAGE),
                button("Project requests", show_admin_projects, icon=I.WORK),
                button("Send notice or reminder", broadcast, False, I.CAMPAIGN),
                button("Ads and promotions", show_ads, False, I.ADS_CLICK),
@@ -667,7 +670,7 @@ def main(page: ft.Page):
             insert("joxicode_notifications",
                    [{"user_id": i, "title": title, "message": message} for i in ids], "Sent to users.")
 
-    def show_learn(key, title, index=None):
+    def show_learn(key, title, index=None, tab=1):
         try:
             parts = sb.table("joxicode_sessions").select("*").eq("item_id", key).order("position").execute().data
             if index is None:
@@ -679,9 +682,6 @@ def main(page: ft.Page):
             part = parts[index]
             sb.table("joxicode_progress").upsert({"user_id": uid(), "item_id": key, "title": title,
                 "position": index, "finished": False}, on_conflict="user_id,item_id").execute()
-            video = part.get("video")
-            if video and not video.startswith("http"):
-                video = sb.storage.from_("joxicode-videos").create_signed_url(video, 3600)["signedURL"]
         except Exception as exc:
             return toast(f"Could not open: {exc}", True)
 
@@ -694,17 +694,17 @@ def main(page: ft.Page):
             toast("Completed. Well done.")
 
         rows = [text(f"Session {index + 1}: {part['title']}", 18, bold=True), text(part.get("body") or "", 15)]
-        if video:
-            rows.append(ft.Button("Watch video", icon=I.PLAY_ARROW, url=video))
+        if part.get("image_url"):
+            rows.insert(1, ft.Image(src=part["image_url"], height=220, fit=ft.BoxFit.COVER, border_radius=14))
         if index:
-            rows.append(button("Previous", lambda: show_learn(key, title, index - 1), False))
+            rows.append(button("Previous", lambda: show_learn(key, title, index - 1, tab), False))
         if index + 1 < len(parts):
-            rows.append(button("Next session", lambda: show_learn(key, title, index + 1)))
+            rows.append(button("Next session", lambda: show_learn(key, title, index + 1, tab)))
         elif len(parts) > 1:
             rows.append(button("Mark complete", finish))
         else:
             rows.append(text("Pay and get verified to unlock the other sessions.", 13, MUTED))
-        shell([header(title), card(*rows)], 1)
+        shell([header(title), card(*rows)], tab)
 
     async def attach(bucket, kind, target, note):
         files = await ft.FilePicker().pick_files(file_type=kind, with_data=True)
@@ -727,28 +727,49 @@ def main(page: ft.Page):
 
     def show_content():
         items = fetch("joxicode_lessons") + fetch("joxicode_ebooks")
-        shell([header("Sessions and chapters"), *records(items, lambda x: card(
+        shell([header("Sessions and chapters", "Add text and a picture to each one."), *records(items, lambda x: card(
             text(x.get("title"), bold=True),
-            button("Add session", lambda x=x: add_session(x), False)), "Publish an item first.")], 3)
+            button("Manage sessions", lambda x=x: show_item_sessions(x), False)), "Publish an item first.")], 3)
 
-    def add_session(item):
-        title, body = field("Session title"), field("Lesson notes", lines=5)
-        video, note = field("Video link (or attach)"), text("", 12, GREEN)
+    def show_item_sessions(item):
+        try:
+            parts = (sb.table("joxicode_sessions").select("*").eq("item_id", str(item["id"]))
+                     .order("position").execute().data or [])
+        except Exception as exc:
+            toast(f"Could not load sessions: {exc}", True)
+            parts = []
+        shell([header(item.get("title"), "Sessions"), button("Add session", lambda: edit_session(item), icon=I.ADD),
+               *records(parts, lambda p: card(
+                   text(f"{p['position']}. {p['title']}", bold=True),
+                   text("Has an image" if p.get("image_url") else "No image yet", 12, MUTED),
+                   button("Edit", lambda p=p: edit_session(item, p), False)), "No sessions yet.")], 3)
+
+    def edit_session(item, part=None):
+        part = part or {}
+        title, body = field("Session title"), field("Notes", lines=6)
         position = field("Order number (1 is the free preview)")
+        title.value, body.value, position.value = part.get("title"), part.get("body"), str(part.get("position") or "")
+        image, image_row = media_field("Session image link", ["png", "jpg", "jpeg", "webp"])
+        image.value = part.get("image_url")
 
         def save():
             order = parse_amount(position.value)
             if not title.value or not body.value or not order:
                 return toast("Enter a title, notes and order number.", True)
-            insert("joxicode_sessions", {"item_id": str(item["id"]), "position": int(order),
-                   "title": title.value, "body": body.value, "video": video.value or None},
-                   "Session added.", show_content)
+            data = {"item_id": str(item["id"]), "position": int(order), "title": title.value,
+                    "body": body.value, "image_url": image.value or None}
+            try:
+                if part.get("id"):
+                    sb.table("joxicode_sessions").update(data).eq("id", part["id"]).execute()
+                else:
+                    sb.table("joxicode_sessions").insert(data).execute()
+            except Exception as exc:
+                return toast(f"Could not save: {exc}", True)
+            toast("Session saved.")
+            show_item_sessions(item)
 
-        shell([header(item.get("title")), card(
-            title, position, body, video,
-            button("Attach video", lambda: page.run_task(
-                attach, "joxicode-videos", ft.FilePickerFileType.VIDEO, video, note), False, I.VIDEOCAM),
-            note, button("Save session", save))], 3)
+        shell([header(item.get("title"), "Edit session" if part else "New session"),
+               card(title, position, body, image_row, button("Save session", save))], 3)
 
     def open_url(url):
         async def go():
@@ -802,8 +823,8 @@ def main(page: ft.Page):
             return handler
 
         rows = [header(x.get("title"), x.get("level", ""))]
-        if x.get("video_url"):
-            rows.append(link_button("Watch lesson video", x["video_url"], I.PLAY_CIRCLE))
+        if f"Offline class: {x.get('title')}" in state.get("paid", set()) and x.get("live_details"):
+            rows.append(card(text("Your live class", 16, bold=True), text(x["live_details"], 14)))
         rows += [text(x.get("description", ""), 13, MUTED), header("Sessions"), bar]
         rows += [card(ft.Checkbox(label=f"Session {i}: {t}", on_change=tick(i)))
                  for i, t in enumerate(sessions, 1)] or [card(text("Sessions are coming soon.", color=MUTED))]
@@ -988,6 +1009,120 @@ def main(page: ft.Page):
         return ft.Button(content=text(label, color=NAVY, bold=True), icon=icon, url=url,
                          style=ft.ButtonStyle(bgcolor="#E8F0FC", icon_color=NAVY,
                                               shape=ft.RoundedRectangleBorder(radius=14), padding=16))
+
+    # ---------- project requests: quotation, agreement, progress ----------
+    def admin_ids():
+        return [u["id"] for u in members() if u.get("role") == "admin"]
+
+    def project_card(x, admin=False):
+        names = {"submitted": "Waiting for quotation", "quoted": "Quotation sent", "accepted": "Agreed",
+                 "declined": "Declined", "in_progress": "In progress", "delivered": "Delivered and handed over"}
+        st, steps = x.get("status"), []
+        if st in ("accepted", "in_progress", "delivered"):
+            try:
+                steps = (sb.table("joxicode_project_updates").select("*").eq("project_id", str(x["id"]))
+                         .order("created_at", desc=True).limit(5).execute().data or [])
+            except Exception as exc:
+                print("Updates error:", exc)
+        rows = [text(x.get("project_type"), 17, bold=True), text(x.get("details", ""), 13, MUTED),
+                text(names.get(st, st), 13, BLUE, True)]
+        if x.get("quote_amount") is not None:
+            rows += [text(f"Quotation: {money(x['quote_amount'])}", 16, bold=True),
+                     text(x.get("quote_details") or "", 13, MUTED),
+                     text(f"Timeline: {x.get('quote_timeline') or 'to be agreed'}", 13, MUTED)]
+        if st in ("accepted", "in_progress", "delivered"):
+            rows.append(ft.ProgressBar(value=(x.get("progress") or 0) / 100, color=BLUE, bgcolor="#D6E8FF"))
+            rows += [text(f"{u.get('percent')}%: {u.get('note')} ({str(u.get('created_at'))[:10]})", 12, MUTED)
+                     for u in steps]
+        if admin:
+            if st == "submitted":
+                rows.append(button("Create quotation", lambda: show_quotation(x)))
+            elif st == "accepted":
+                rows.append(button("Start project", lambda: set_status(x, "in_progress", "Work has started on your project.")))
+            elif st == "in_progress":
+                rows += [button("Post progress update", lambda: post_update(x)),
+                         button("Mark delivered and handed over", lambda: set_status(
+                             x, "delivered", "Your project is complete and handed over.", 100), False)]
+            rows.append(button("Message user", lambda: broadcast(x["user_id"]), False))
+        else:
+            if st == "quoted":
+                rows.append(button("Review and accept quotation", lambda: show_accept(x)))
+            if st in ("accepted", "in_progress"):
+                rows.append(button("Pay deposit", lambda: purchase(
+                    "project", f"{x.get('project_type')} deposit", 0), False))
+        return card(*rows)
+
+    def set_status(x, status, message, progress=None):
+        data = {"status": status} if progress is None else {"status": status, "progress": progress}
+        try:
+            sb.table("joxicode_project_requests").update(data).eq("id", x["id"]).execute()
+        except Exception as exc:
+            return toast(f"Could not update: {exc}", True)
+        notify([x["user_id"]], "Project update", message)
+        show_admin_projects()
+
+    def show_quotation(x):
+        amount, timeline = field("Price (₦)", I.PAYMENTS), field("Delivery time (for example 3 weeks)")
+        scope = field("What is included", lines=5)
+
+        def send():
+            value = parse_amount(amount.value)
+            if not value or value <= 0 or not scope.value:
+                return toast("Enter a price and what is included.", True)
+            try:
+                sb.table("joxicode_project_requests").update({
+                    "quote_amount": value, "quote_details": scope.value,
+                    "quote_timeline": timeline.value, "status": "quoted"}).eq("id", x["id"]).execute()
+            except Exception as exc:
+                return toast(f"Could not send: {exc}", True)
+            notify([x["user_id"]], "Your quotation is ready",
+                   f"{x.get('project_type')}: {money(value)}. Open Projects to review and accept.")
+            show_admin_projects()
+
+        shell([header("Create quotation", x.get("project_type")), card(
+            text(x.get("details", ""), 13, MUTED), amount, timeline, scope,
+            button("Send quotation to user", send))], 3)
+
+    def show_accept(x):
+        agree = ft.Checkbox(label="I agree to the scope, price and delivery time above and ask Joxicode to proceed.")
+
+        def answer(status, message):
+            if status == "accepted" and not agree.value:
+                return toast("Tick the agreement box first.", True)
+            try:
+                data = {"status": status}
+                if status == "accepted":
+                    data["accepted_at"] = datetime.now(timezone.utc).isoformat()
+                sb.table("joxicode_project_requests").update(data).eq("id", x["id"]).execute()
+            except Exception as exc:
+                return toast(f"Could not save: {exc}", True)
+            notify(admin_ids(), "Quotation " + status, f"{x.get('project_type')}: {message}")
+            show_projects()
+
+        shell([header("Your quotation", x.get("project_type")), card(
+            text(money(x.get("quote_amount")), 24, BLUE, True), text(x.get("quote_details") or "", 14),
+            text(f"Delivery time: {x.get('quote_timeline') or 'to be agreed'}", 13, MUTED),
+            agree, button("Accept and proceed", lambda: answer("accepted", "the client accepted.")),
+            button("Decline", lambda: answer("declined", "the client declined."), False))], 3)
+
+    def post_update(x):
+        note, percent = field("What has been done", lines=3), field("Overall progress (0 to 100)")
+
+        def save():
+            value = parse_amount(percent.value)
+            if not note.value or value is None or not 0 <= value <= 100:
+                return toast("Enter a note and a percentage from 0 to 100.", True)
+            try:
+                sb.table("joxicode_project_updates").insert({
+                    "project_id": str(x["id"]), "user_id": x["user_id"],
+                    "note": note.value, "percent": int(value)}).execute()
+                sb.table("joxicode_project_requests").update({"progress": int(value)}).eq("id", x["id"]).execute()
+            except Exception as exc:
+                return toast(f"Could not post: {exc}", True)
+            notify([x["user_id"]], "Project progress", f"{int(value)}%: {note.value}")
+            show_admin_projects()
+
+        shell([header("Progress update", x.get("project_type")), card(note, percent, button("Post update", save))], 3)
 
     # ---------- startup ----------
     async def start():
