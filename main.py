@@ -192,7 +192,12 @@ def main(page: ft.Page):
                 query = query.eq("user_id", uid())
             if status:
                 query = query.eq("status", status)
-            return query.order("created_at", desc=True).limit(100).execute().data or []
+            found = query.order("created_at", desc=True).limit(100).execute().data or []
+            for row in found:  # older records still say "Offline class"
+                for k in ("title", "purpose"):
+                    if str(row.get(k) or "").startswith("Offline class:"):
+                        row[k] = "Live class:" + row[k][14:]
+            return found
         except Exception as exc:
             print(f"Fetch error ({table}):", exc)
             toast(f"Could not load {table}: {str(exc)[:90]}", True)
@@ -272,9 +277,9 @@ def main(page: ft.Page):
         if admin:
             tabs = [
                 (I.DASHBOARD, "Home", show_admin),
-                (I.PAYMENTS, "Payments", show_admin_payments),
+                (I.PAYMENTS, "Payment", show_admin_payments),
                 (I.FORUM, "Support", show_admin_tickets),
-                (I.TUNE, "Operations", show_operations),
+                (I.TUNE, "Operation", show_operations),
                 (I.PERSON, "Account", show_account),
             ]
         else:
@@ -608,7 +613,7 @@ def main(page: ft.Page):
                     lambda: purchase(kind, title, price, str(x["id"])),
                 )
             )
-            off, off_title = x.get("offline_price"), f"Offline class: {title}"
+            off, off_title = x.get("offline_price"), f"Live class: {title}"
             if off:
                 rows.append(
                     ft.Column(
@@ -722,7 +727,7 @@ def main(page: ft.Page):
             [
                 header(
                     "Lessons" if lessons else "Ebooks",
-                    "Learn online or join an offline class."
+                    "Learn online or join a live class."
                     if lessons
                     else "Read on your phone.",
                 ),
@@ -963,7 +968,7 @@ def main(page: ft.Page):
     def show_admin():
         tables = [
             (I.PEOPLE, "Users", "profiles"),
-            (I.PAYMENTS, "Payments", "payment_submissions"),
+            (I.PAYMENTS, "Payment", "payment_submissions"),
             (I.WORK, "Projects", "project_requests"),
             (I.FORUM, "Messages", "support_tickets"),
         ]
@@ -996,14 +1001,14 @@ def main(page: ft.Page):
             field("Description", lines=3),
         )
         offline, outline = (
-            field("Offline class price (₦, optional)"),
+            field("Live class price (₦, optional)"),
             field("Lesson sessions, one per line", lines=5),
         )
         media, media_row = media_field(
             "Cover image link", ["png", "jpg", "jpeg", "webp"]
         )
         live = field(
-            "Live class details for offline students (days, time, venue or meeting link)",
+            "Live class details for live class students (days, time, venue or meeting link)",
             lines=3,
         )
         attach, attach_row = media_field(
@@ -1139,7 +1144,7 @@ def main(page: ft.Page):
 
         shell(
             [
-                header("Payments", "Check your bank before verifying."),
+                header("Payment", "Check your bank before verifying."),
                 *records(
                     fetch("joxicode_payment_submissions"), render, "No payments yet."
                 ),
@@ -1327,7 +1332,7 @@ def main(page: ft.Page):
         unpaid = fetch("joxicode_orders", status="unpaid")
         shell(
             [
-                header("Operations"),
+                header("Operation"),
                 button(
                     "Add lesson",
                     lambda: publish("joxicode_lessons", "Lesson"),
@@ -1666,7 +1671,7 @@ def main(page: ft.Page):
 
         rows = [header(x.get("title"), x.get("level", ""))]
         if (
-            f"Offline class: {x.get('title')}" in state.get("paid", set())
+            f"Live class: {x.get('title')}" in state.get("paid", set())
             and x.get("live_details")
         ):
             rows.append(
@@ -2472,7 +2477,7 @@ def main(page: ft.Page):
         if not access:
             rows.append(button(f"Unlock full course {money(price)}",
                                lambda: purchase("lesson", title, price, key)))
-        off, live = x.get("offline_price"), f"Offline class: {title}"
+        off, live = x.get("offline_price"), f"Live class: {title}"
         if off and live not in paid:
             rows.append(button(f"Subscribe to live class {money(off)}",
                                lambda: purchase("offline", live, off, key), False))
@@ -2613,31 +2618,40 @@ def main(page: ft.Page):
         students = {o["user_id"] for o in fetch("joxicode_orders", status="paid")
                     if o["kind"] == "offline" and str(o.get("item_id")) == key}
         names = {u["id"]: u.get("full_name") or u.get("username") or "Student" for u in members()}
-        who = dropdown("Who can join", [])
-        who.options = [ft.DropdownOption(key="all", text="All live students (one to many)")] + [
-            ft.DropdownOption(key=i, text=f"One to one: {names.get(i, 'Student')}") for i in students]
-        who.value = "all"
+        who = dropdown("Student for one to one", [])
+        who.options = [ft.DropdownOption(key=i, text=names.get(i, "Student")) for i in students]
         topic = field("Class topic")
 
-        def start_class():
-            ids = list(students) if who.value == "all" else [who.value]
+        def start_class(student=None):
             try:
                 sb.table("joxicode_live").insert({
                     "item_id": key, "title": (topic.value or "").strip() or title,
-                    "room": f"joxicode-{uuid.uuid4().hex}",
-                    "student_id": None if who.value == "all" else who.value}).execute()
+                    "room": f"joxicode-{uuid.uuid4().hex}", "student_id": student}).execute()
             except Exception as exc:
                 return toast(f"Could not start: {exc}", True)
+            ids = [student] if student else list(students)
             if ids:  # an empty list would notify every user
                 notify(ids, "Live class started", f"Open Varsity, then {title}, to join.")
             show_live_course(key, title)
+
+        def start_private():
+            if not who.value:
+                return toast("Choose a student first.", True)
+            start_class(who.value)
 
         def end_class(r):
             sb.table("joxicode_live").update({"active": False}).eq("id", r["id"]).execute()
             show_live_course(key, title)
 
         shell([header("Live class", title), text(f"{len(students)} subscribed student(s)", 13, MUTED),
-               card(who, topic, button("Start class", start_class, icon=I.VIDEOCAM)),
+               card(topic),
+               card(text("One to many", 17, bold=True),
+                    text("Every verified live-class student can join.", 13, MUTED),
+                    button("Start group class", start_class, icon=I.GROUPS)),
+               card(text("One to one", 17, bold=True),
+                    *([who, button("Start private class", start_private, icon=I.PERSON)] if students else
+                      [text("No verified live-class student yet. Verify their live class payment "
+                            "under Payment, then return here.", 13, RED)])),
                *[card(text(r["title"], bold=True),
                       text("Sign in to host, then turn on Lobby in Security options.", 12, RED, True),
                       text("Admit only: " + (", ".join(names.get(i, "Student") for i in students
