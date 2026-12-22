@@ -27,6 +27,7 @@ from logo import (
 load_dotenv()
 MUTED, BG, RED, GREEN = "#64748B", "#F4F7FB", "#B42318", "#126B45"
 I = ft.Icons
+UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
 ROOT_SCREENS = {
     "show_home",
     "show_varsity",
@@ -1632,7 +1633,7 @@ def main(page: ft.Page):
     def edit_session(item, part=None):
         part = part or {}
         title, body = field("Session title"), field("Notes", lines=6)
-        position = field("Order number (1 is the free preview)")
+        position = field("Session number (1 to 4)")
         title.value, body.value, position.value = (
             part.get("title"),
             part.get("body"),
@@ -1689,50 +1690,49 @@ def main(page: ft.Page):
 
         async def upload():
             try:
-                picked = await picker.pick_files(
-                    allow_multiple=False, allowed_extensions=accept
-                )
+                options = {"allow_multiple": False, "allowed_extensions": accept,
+                           "file_type": ft.FilePickerFileType.CUSTOM}
+                try:  # Flet 0.81+ hands the file to the app directly
+                    picked = await picker.pick_files(with_data=True, **options)
+                except TypeError:
+                    picked = await picker.pick_files(**options)
                 if not picked:
                     return
-                name = f"{uuid.uuid4().hex[:8]}_{picked[0].name.replace(' ', '_')}"
-                done = asyncio.Event()
-                picker.on_upload = lambda e: (
-                    done.set() if (e.progress or 0) >= 1 or e.error else None
-                )
+                chosen = picked[0]
+                safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in chosen.name)
+                name = f"{uuid.uuid4().hex[:8]}_{safe}"
                 note.value = "Uploading... please wait"
                 note.update()
-                await picker.upload(
-                    [
-                        ft.FilePickerUploadFile(
-                            name=picked[0].name,
-                            upload_url=page.get_upload_url(name, 900),
-                        )
-                    ]
-                )
-                await asyncio.wait_for(done.wait(), 900)
-                path = os.path.join("uploads", name)
-                with open(path, "rb") as f:
-                    sb.storage.from_(
-                        "joxicode-files" if private else "joxicode-media"
-                    ).upload(
-                        name,
-                        f.read(),
-                        {
-                            "content-type": mimetypes.guess_type(name)[0]
-                            or "application/octet-stream"
-                        },
-                    )
-                os.remove(path)
-                box.value = (
-                    name
-                    if private
-                    else sb.storage.from_("joxicode-media").get_public_url(name)
-                )
-                note.value = "Uploaded."
+                data = getattr(chosen, "bytes", None)
+                if not data:  # older Flet: send the file to the server first
+                    done, problem = asyncio.Event(), []
+
+                    def progress(e):
+                        if e.error:
+                            problem.append(e.error)
+                        if e.error or (e.progress or 0) >= 1:
+                            done.set()
+
+                    os.makedirs(UPLOAD_DIR, exist_ok=True)
+                    picker.on_upload = progress
+                    await picker.upload([ft.FilePickerUploadFile(
+                        name=chosen.name, upload_url=page.get_upload_url(name, 900))])
+                    await asyncio.wait_for(done.wait(), 900)
+                    if problem:
+                        raise RuntimeError(f"browser upload error: {problem[0]}")
+                    path = os.path.join(UPLOAD_DIR, name)
+                    with open(path, "rb") as f:
+                        data = f.read()
+                    os.remove(path)
+                if len(data) > 20_000_000:
+                    raise ValueError("choose a file under 20 MB")
+                bucket = "joxicode-files" if private else "joxicode-media"
+                await asyncio.to_thread(sb.storage.from_(bucket).upload, name, data, {
+                    "content-type": mimetypes.guess_type(name)[0] or "application/octet-stream"})
+                box.value = name if private else sb.storage.from_(bucket).get_public_url(name)
+                note.value = "Uploaded. Now tap Save."
             except Exception as exc:
-                note.value = (
-                    f"Upload failed ({exc}). You can paste a link instead."
-                )
+                note.value = f"Upload failed ({exc}). You can paste a link instead."
             page.update()
 
         return box, column(
@@ -2837,4 +2837,4 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":
-    ft.run(main, upload_dir="uploads")
+    ft.run(main, upload_dir=UPLOAD_DIR)
