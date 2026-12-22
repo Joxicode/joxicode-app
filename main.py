@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import inspect
 import mimetypes
 import os
@@ -11,7 +11,6 @@ import flet as ft
 from dotenv import load_dotenv
 from supabase import create_client
 
-import features
 from logo import (
     BLUE,
     CYAN,
@@ -283,7 +282,7 @@ def main(page: ft.Page):
                 (I.HOME, "Home", show_home),
                 (I.SCHOOL, "Varsity", lambda: nav("show_varsity")),
                 (I.GROUPS, "Network", lambda: nav("show_network")),
-                (I.WORK, "Projects", show_projects),
+                (I.WORK, "Project", show_projects),
                 (I.PERSON, "Account", show_account),
             ]
 
@@ -1780,7 +1779,7 @@ def main(page: ft.Page):
                     ("Open TikTok upload", "https://www.tiktok.com/upload", I.VIDEOCAM)
                 ],
                 "Google": [
-                    ("Open Google Ads", "https://ads.google.com/ups/routing?source=206&subid=xs-ip-gemini-adlt", I.ADS_CLICK)
+                    ("Open Google Ads", "https://ads.google.com/", I.ADS_CLICK)
                 ],
             }.get(c["channel"], [])
             if c["channel"] != "WhatsApp status":
@@ -2429,6 +2428,217 @@ def main(page: ft.Page):
             3,
         )
 
+    # ---------- varsity ----------
+    SESSIONS = ["Introduction", "Getting Started", "Project Exercises", "Assessment", "Certificate"]
+
+    def course_data(key):
+        course = sb.table("joxicode_lessons").select("*").eq("id", key).execute().data
+        parts = sb.table("joxicode_sessions").select("*").eq("item_id", str(key)).execute().data or []
+        saved = [r for r in fetch("joxicode_progress", True) if r["item_id"] == str(key)]
+        paid = {o["title"] for o in fetch("joxicode_orders", True, "paid")}
+        return (course[0] if course else None, {p["position"]: p for p in parts},
+                bool(saved and saved[0]["finished"]), paid)
+
+    def save_progress(key, title, position, finished):
+        sb.table("joxicode_progress").upsert(
+            {"user_id": uid(), "item_id": key, "title": title, "position": position,
+             "finished": finished}, on_conflict="user_id,item_id").execute()
+
+    def show_varsity():
+        rows = [header("Varsity", "Learn, practise and earn your certificate.")]
+        for x in fetch("joxicode_lessons"):
+            art = (ft.Image(src=x["cover_url"], height=160, fit=ft.BoxFit.COVER, border_radius=14)
+                   if x.get("cover_url") else hero(280))
+            rows.append(card(art, text(x["title"], 18, bold=True),
+                             text(x.get("description") or "", 13, MUTED),
+                             button("View course", lambda x=x: show_course(str(x["id"])), icon=I.SCHOOL)))
+        shell(rows, 1)
+
+    def show_course(key):
+        x, parts, done, paid = course_data(key)
+        if not x:
+            return toast("This course is not available.", True)
+        title, price = x["title"], x.get("price") or 0
+        access = price == 0 or title in paid
+        rows = [header(title, x.get("description") or "")]
+        for n, name in enumerate(SESSIONS, 1):
+            action = ((lambda: show_certificate(key)) if n == 5
+                      else (lambda n=n: show_session(key, n)))
+            rows.append(button(f"Session {n}: {name}", action, False,
+                               I.CHECK_CIRCLE if done and n >= 4 else None))
+        if not access:
+            rows.append(button(f"Unlock full course {money(price)}",
+                               lambda: purchase("lesson", title, price, key)))
+        off, live = x.get("offline_price"), f"Offline class: {title}"
+        if off and live not in paid:
+            rows.append(button(f"Join live classes {money(off)}",
+                               lambda: purchase("offline", live, off, key), False))
+        elif off:
+            rows.append(card(text("Your live class", bold=True),
+                             text(x.get("live_details") or "Schedule coming soon.")))
+        shell(rows, 1)
+
+    def show_session(key, n):
+        import random
+        x, parts, done, paid = course_data(key)
+        part = parts.get(n)
+        if not x or not part:
+            return toast("Locked or not published yet. Unlock the course first.", True)
+        if not done:
+            save_progress(key, x["title"], n - 1, False)
+        lines = (part.get("body") or "").split("\n")
+        # Assessment questions: Question | correct answer | wrong | wrong
+        quiz = [[v.strip() for v in l.split("|")] for l in lines if n == 4 and l.count("|") >= 2]
+        notes = "\n".join(l for l in lines if not (n == 4 and l.count("|") >= 2))
+        rows = [text(f"Session {n}: {SESSIONS[n - 1]}", 18, bold=True), text(notes.strip(), 15)]
+        if part.get("image_url"):
+            rows.insert(1, ft.Image(src=part["image_url"], height=220, fit=ft.BoxFit.COVER, border_radius=14))
+        groups = []
+        for question, right, *wrong in quiz:
+            options = [right, *wrong]
+            random.Random(question).shuffle(options)
+            group = ft.RadioGroup(content=ft.Column([ft.Radio(value=o, label=o) for o in options]))
+            groups.append((group, right))
+            rows += [text(question, 15, bold=True), group]
+
+        def submit():
+            if any(not g.value for g, _ in groups):
+                return toast("Answer every question.", True)
+            score = round(100 * sum(g.value == r for g, r in groups) / len(groups))
+            if score < 70:
+                return toast(f"You scored {score}%. You need 70%. Review and try again.", True)
+            save_progress(key, x["title"], 4, True)
+            show_certificate(key)
+            toast(f"Passed with {score}%.")
+
+        if groups:
+            rows.append(button("Submit assessment", submit))
+        elif n == 4:
+            rows.append(text("Assessment questions are coming soon.", 13, MUTED))
+        else:
+            rows.append(button(f"Next: {SESSIONS[n]}", lambda: show_session(key, n + 1)))
+        shell([header(x["title"]), card(*rows)], 1)
+
+    def show_learn(key, title, index=None, tab=1):  # replaces the old version above
+        show_course(str(key))
+
+    def certificate_pdf(learner, course):
+        import io
+        from reportlab.lib.pagesizes import A4, landscape
+        from reportlab.lib.utils import ImageReader
+        from reportlab.pdfgen import canvas
+        from logo import LOGO, TAGLINE
+        out = io.BytesIO()
+        w, h = landscape(A4)
+        c = canvas.Canvas(out, pagesize=(w, h))
+        c.setStrokeColor(BLUE)
+        c.setLineWidth(8)
+        c.rect(24, 24, w - 48, h - 48)
+        c.drawImage(ImageReader(io.BytesIO(LOGO)), w / 2 - 40, h - 135, 80, 80, mask="auto")
+        for value, y, size in [(NAME.upper(), h - 165, 18), (TAGLINE, h - 182, 10),
+                ("CERTIFICATE OF COMPLETION", h - 235, 28), ("This certifies that", h - 275, 13),
+                (learner, h - 320, 32), ("has successfully completed", h - 355, 13),
+                (course, h - 390, 20), (f"Issued {datetime.now():%d %B %Y}", 60, 11)]:
+            c.setFillColor(NAVY)
+            c.setFont("Helvetica-Bold" if size > 15 else "Helvetica", size)
+            c.drawCentredString(w / 2, y, value.encode("latin-1", "replace").decode("latin-1"))
+        c.save()
+        return out.getvalue()
+
+    def show_certificate(key):
+        x, parts, done, paid = course_data(key)
+        if not done or not ((x.get("price") or 0) == 0 or x["title"] in paid):
+            return toast("Pass the assessment first to unlock your certificate.", True)
+        name = field("Your full name", I.BADGE_OUTLINED)
+        name.value = state["profile"].get("full_name")
+        result = ft.Column()
+
+        def generate():
+            if not (name.value or "").strip():
+                return toast("Type your full name.", True)
+            try:
+                store = sb.storage.from_("joxicode-files")
+                path = f"stamped/{uid()}/certificate_{key}.pdf"
+                store.upload(path, certificate_pdf(name.value.strip(), x["title"]),
+                             {"content-type": "application/pdf", "upsert": "true"})
+                made = store.create_signed_url(path, 604800, {"download": True})
+                url = made.get("signedURL") or made.get("signedUrl")
+            except Exception as exc:
+                return toast(f"Could not generate: {exc}", True)
+            share = urllib.parse.quote(f"My {x['title']} certificate: {url}")
+            result.controls = [link_button("Download certificate", url, I.DOWNLOAD),
+                               link_button("Share on WhatsApp", f"https://wa.me/?text={share}", I.SHARE)]
+            result.update()
+
+        shell([header("Session 5: Certificate", x["title"]),
+               card(name, button("Generate", generate), result)], 1)
+
+    # ---------- network live chat ----------
+    def show_network():
+        admin = state["admin"]
+        feed = ft.Column(height=380, spacing=8, scroll=ft.ScrollMode.AUTO, auto_scroll=True)
+        message = field("Write a message", lines=2)
+        kind = dropdown("Post as", ["Chat", "Tip", "Update", "Job"])
+        kind.value = "Chat"
+        link = field("Link (https://...)", I.LINK)
+        seen = {"ids": None}
+
+        def load():
+            return (sb.table("joxicode_chat").select("*").order("id", desc=True)
+                    .limit(60).execute().data or [])[::-1]
+
+        def remove(m):
+            sb.table("joxicode_chat").delete().eq("id", m["id"]).execute()
+            draw(load())
+
+        def bubble(m):
+            own, news = m["user_id"] == uid(), m["kind"] != "Chat"
+            rows = [text(m["author"] if not news else f"{m['kind']} · {m['author']}", 11, BLUE, True),
+                    text(m["body"], 14)]
+            if m.get("link"):
+                rows.append(link_button("Open link", m["link"], I.OPEN_IN_NEW))
+            if own or admin:
+                rows.append(ft.TextButton("Delete", on_click=lambda e: remove(m)))
+            return ft.Container(column(rows, tight=True), padding=12, border_radius=16,
+                                bgcolor="#FFF4D6" if news else "#D6E8FF" if own else "#EEF2F7")
+
+        def draw(items):
+            ids = [m["id"] for m in items]
+            if ids != seen["ids"]:
+                seen["ids"] = ids
+                feed.controls = [bubble(m) for m in items] or [text("Say hello to the community.", color=MUTED)]
+                page.update()
+
+        def send():
+            body, url = (message.value or "").strip(), (link.value or "").strip()
+            if not body:
+                return
+            if url and not url.startswith("https://"):
+                return toast("The link must start with https://", True)
+            try:
+                sb.table("joxicode_chat").insert({"user_id": uid(), "body": body[:1000],
+                    "kind": kind.value if admin else "Chat", "link": url or None}).execute()
+                message.value = link.value = ""
+                draw(load())
+                page.update()
+            except Exception as exc:
+                toast(f"Could not send: {exc}", True)
+
+        shell([header("Network", "Live community chat. Be respectful."), card(feed),
+               card(*([kind, link] if admin else []), message, button("Send", send, icon=I.SEND))],
+              3 if admin else 2)
+        here = page.navigation_bar
+
+        async def listen():
+            while page.navigation_bar is here:  # stops when the user leaves this screen
+                try:
+                    draw(await asyncio.to_thread(load))
+                except Exception as exc:
+                    print("Chat error:", exc)
+                await asyncio.sleep(3)
+
+        page.run_task(listen)
+
     # ---------- startup ----------
     async def start():
         brand_screen(
@@ -2442,7 +2652,6 @@ def main(page: ft.Page):
             print("Visitor disconnected during startup:", exc)
 
     screens.update({k: v for k, v in locals().items() if inspect.isfunction(v)})
-    features.install(screens, sb, state)
 
     page.run_task(start)
 
