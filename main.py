@@ -1342,7 +1342,7 @@ def main(page: ft.Page):
                 button(
                     "Network posts", lambda: nav("show_network"), icon=I.GROUPS
                 ),
-                button("Lesson sessions and images", show_content, icon=I.IMAGE),
+                button("Courses, sessions and images", show_content, icon=I.IMAGE),
                 button("Project requests", show_admin_projects, icon=I.WORK),
                 button("Send notice or reminder", broadcast, False, I.CAMPAIGN),
                 button("Ads and promotions", show_ads, False, I.ADS_CLICK),
@@ -1499,6 +1499,48 @@ def main(page: ft.Page):
             3,
         )
 
+    def show_edit_course(item):
+        title, price = field("Course title"), field("Price (₦)")
+        live_price = field("Live class price (₦, optional)")
+        description = field("Description", lines=3)
+        live = field("Live class details (days, time)", lines=2)
+        cover, cover_row = media_field("Cover image link", ["png", "jpg", "jpeg", "webp"])
+        title.value, description.value = item.get("title"), item.get("description")
+        price.value = str(item.get("price") or 0)
+        live_price.value = str(item.get("offline_price") or "")
+        live.value, cover.value = item.get("live_details"), item.get("cover_url")
+
+        def save():
+            key, old = str(item["id"]), item.get("title")
+            new_title, value = (title.value or "").strip(), parse_amount(price.value)
+            if not new_title or value is None or value < 0:
+                return toast("Enter a title and a valid price.", True)
+            if any(x["title"] == new_title and str(x["id"]) != key for x in fetch("joxicode_lessons")):
+                return toast("Another course already has this title.", True)
+            data = {"title": new_title, "price": value, "description": (description.value or "").strip(),
+                    "offline_price": parse_amount(live_price.value), "live_details": live.value or None,
+                    "cover_url": cover.value or None}
+            try:
+                done = sb.table("joxicode_lessons").update(data).eq("id", item["id"]).execute()
+                if not done.data:
+                    return toast("Not saved. Your database is blocking course updates.", True)
+                # access is matched by title, so existing orders must follow the new name
+                if new_title != old:
+                    for kind, before, after in [("lesson", [old], new_title),
+                            ("offline", [f"Offline class: {old}", f"Live class: {old}"],
+                             f"Live class: {new_title}")]:
+                        for name in before:
+                            sb.table("joxicode_orders").update({"title": after}).eq(
+                                "kind", kind).eq("title", name).execute()
+            except Exception as exc:
+                return toast(f"Could not save: {exc}", True)
+            item.update(data)
+            show_item_sessions(item)
+            toast("Course updated.")
+
+        shell([header("Edit course", item.get("title")), card(
+            title, price, live_price, description, live, cover_row, button("Save course", save))], 3)
+
     def show_item_sessions(item):
         try:
             parts = (
@@ -1516,7 +1558,8 @@ def main(page: ft.Page):
         shell(
             [
                 header(item.get("title"), "Sessions"),
-                button("Add session", lambda: edit_session(item), icon=I.ADD),
+                button("Edit course details", lambda: show_edit_course(item), False, I.EDIT),
+               button("Add session", lambda: edit_session(item), icon=I.ADD),
                 *records(
                     parts,
                     lambda p: card(
@@ -1808,7 +1851,7 @@ def main(page: ft.Page):
                 ),
                 text(c["name"], 17, bold=True),
                 text(
-                    f"{c['channel']}  |  {'Active' if c.get('active') else 'Paused'}",
+                    f"{c['channel']} | {'Active' if c.get('active') else 'Paused'}",
                     12,
                     BLUE,
                 ),
