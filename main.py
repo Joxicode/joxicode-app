@@ -1333,6 +1333,7 @@ def main(page: ft.Page):
                     lambda: publish("joxicode_lessons", "Lesson"),
                     icon=I.SCHOOL,
                 ),
+                button("Live classes", show_live_admin, icon=I.VIDEOCAM),
                 button(
                     "Network posts", lambda: nav("show_network"), icon=I.GROUPS
                 ),
@@ -2464,25 +2465,28 @@ def main(page: ft.Page):
         for n, name in enumerate(SESSIONS, 1):
             action = ((lambda: show_certificate(key)) if n == 5
                       else (lambda n=n: show_session(key, n)))
-            rows.append(button(f"Session {n}: {name}", action, False,
-                               I.CHECK_CIRCLE if done and n >= 4 else None))
+            if not access:
+                action = lambda: toast("Locked. Unlock the full course to open this session.", True)
+            icon = I.LOCK if not access else I.CHECK_CIRCLE if done and n >= 4 else None
+            rows.append(button(f"Session {n}: {name}", action, False, icon))
         if not access:
             rows.append(button(f"Unlock full course {money(price)}",
                                lambda: purchase("lesson", title, price, key)))
         off, live = x.get("offline_price"), f"Offline class: {title}"
         if off and live not in paid:
-            rows.append(button(f"Join live classes {money(off)}",
+            rows.append(button(f"Subscribe to live class {money(off)}",
                                lambda: purchase("offline", live, off, key), False))
         elif off:
             rows.append(card(text("Your live class", bold=True),
                              text(x.get("live_details") or "Schedule coming soon.")))
+            rows += live_cards(key)
         shell(rows, 1)
 
     def show_session(key, n):
         import random
         x, parts, done, paid = course_data(key)
         part = parts.get(n)
-        if not x or not part:
+        if not x or not part or not ((x.get("price") or 0) == 0 or x["title"] in paid):
             return toast("Locked or not published yet. Unlock the course first.", True)
         if not done:
             save_progress(key, x["title"], n - 1, False)
@@ -2572,6 +2576,74 @@ def main(page: ft.Page):
 
         shell([header("Session 5: Certificate", x["title"]),
                card(name, button("Generate", generate), result)], 1)
+
+    # ---------- live video classes ----------
+    def room_url(r, name=None):
+        # hide invite buttons; show the learner's account name so the host can check it
+        url = f"https://meet.jit.si/{r['room']}#config.disableInviteFunctions=true"
+        if name:
+            label = urllib.parse.quote('"' + name.replace('"', "") + '"')
+            url += f"&userInfo.displayName={label}"
+        return url
+
+    def my_name():
+        p = state["profile"]
+        return p.get("full_name") or p.get("username") or "Student"
+
+    def live_rows(key):
+        try:
+            return (sb.table("joxicode_live").select("*").eq("item_id", key).eq("active", True)
+                    .order("id", desc=True).execute().data or [])
+        except Exception as exc:
+            print("Live error:", exc)
+            return []
+
+    def live_cards(key):
+        cards = [card(text("LIVE NOW", 12, RED, True), text(r["title"], 16, bold=True),
+                      link_button("Join video class", room_url(r, my_name()), I.VIDEOCAM)) for r in live_rows(key)]
+        return cards or [text("The join button appears here when your class starts. Reopen this page to check.", 13, MUTED)]
+
+    def show_live_admin():
+        shell([header("Live classes", "Choose a course."), *records(
+            fetch("joxicode_lessons"), lambda x: button(
+                x["title"], lambda x=x: show_live_course(str(x["id"]), x["title"]), False, I.VIDEOCAM),
+            "Publish a course first.")], 3)
+
+    def show_live_course(key, title):
+        students = {o["user_id"] for o in fetch("joxicode_orders", status="paid")
+                    if o["kind"] == "offline" and str(o.get("item_id")) == key}
+        names = {u["id"]: u.get("full_name") or u.get("username") or "Student" for u in members()}
+        who = dropdown("Who can join", [])
+        who.options = [ft.DropdownOption(key="all", text="All live students (one to many)")] + [
+            ft.DropdownOption(key=i, text=f"One to one: {names.get(i, 'Student')}") for i in students]
+        who.value = "all"
+        topic = field("Class topic")
+
+        def start_class():
+            ids = list(students) if who.value == "all" else [who.value]
+            try:
+                sb.table("joxicode_live").insert({
+                    "item_id": key, "title": (topic.value or "").strip() or title,
+                    "room": f"joxicode-{uuid.uuid4().hex}",
+                    "student_id": None if who.value == "all" else who.value}).execute()
+            except Exception as exc:
+                return toast(f"Could not start: {exc}", True)
+            if ids:  # an empty list would notify every user
+                notify(ids, "Live class started", f"Open Varsity, then {title}, to join.")
+            show_live_course(key, title)
+
+        def end_class(r):
+            sb.table("joxicode_live").update({"active": False}).eq("id", r["id"]).execute()
+            show_live_course(key, title)
+
+        shell([header("Live class", title), text(f"{len(students)} subscribed student(s)", 13, MUTED),
+               card(who, topic, button("Start class", start_class, icon=I.VIDEOCAM)),
+               *[card(text(r["title"], bold=True),
+                      text("Sign in to host, then turn on Lobby in Security options.", 12, RED, True),
+                      text("Admit only: " + (", ".join(names.get(i, "Student") for i in students
+                           if r.get("student_id") in (None, i)) or "no one yet"), 13),
+                      link_button("Join as host", room_url(r), I.VIDEOCAM),
+                      button("End class", lambda r=r: end_class(r), False)) for r in live_rows(key)]], 3)
 
     # ---------- network live chat ----------
     def show_network():
