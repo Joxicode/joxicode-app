@@ -13,11 +13,14 @@ from supabase import create_client
 
 from logo import (BLUE, CYAN, NAME, NAVY, WHITE, gradient, hero,
                   logo_control, logo_with_brand)
+import features
 
 load_dotenv()
 MUTED, BG, RED, GREEN = "#64748B", "#F4F7FB", "#B42318", "#126B45"
 I = ft.Icons
-ROOT_SCREENS = {"show_home", "show_catalog", "show_projects", "show_account", "show_admin",
+ROOT_SCREENS = {"show_home",
+# B. add to ROOT_SCREENS
+"show_varsity", "show_network", "show_catalog", "show_projects", "show_account", "show_admin",
                 "show_admin_payments", "show_admin_tickets", "show_operations"}
 
 
@@ -194,8 +197,10 @@ def main(page: ft.Page):
                     (I.PERSON, "Account", show_account)]
         else:
             tabs = [(I.HOME, "Home", show_home),
-                    (I.SCHOOL, "Lessons", lambda: show_catalog("joxicode_lessons")),
-                    (I.MENU_BOOK, "Ebooks", lambda: show_catalog("joxicode_ebooks")),
+                    # C. in shell(), replace the Lessons and Ebooks tabs
+(I.SCHOOL, "Varsity", lambda: screens["show_varsity"]()),
+(I.GROUPS, "Network", lambda: screens["show_network"]()),
+
                     (I.WORK, "Projects", show_projects), (I.PERSON, "Account", show_account)]
         unread = 0 if admin else len([n for n in fetch("joxicode_notifications", True)
                                       if not n.get("is_read")])
@@ -717,7 +722,8 @@ def main(page: ft.Page):
         unpaid = fetch("joxicode_orders", status="unpaid")
         shell([header("Operations"),
                button("Add lesson", lambda: publish("joxicode_lessons", "Lesson"), icon=I.SCHOOL),
-               button("Add ebook", lambda: publish("joxicode_ebooks", "Ebook"), icon=I.MENU_BOOK),
+               # F. in show_operations, replace the "Add ebook" button
+button("Network posts", lambda: screens["show_network"](), icon=I.GROUPS),
                button("Lesson sessions and images", show_content, icon=I.IMAGE),
                button("Project requests", show_admin_projects, icon=I.WORK),
                button("Send notice or reminder", broadcast, False, I.CAMPAIGN),
@@ -1225,7 +1231,9 @@ def main(page: ft.Page):
     async def start():
         brand_screen(logo_control(128))  # startup screen
         await asyncio.sleep(1.4)
-        brand_screen(hero(320), logo_with_brand(72),  # splash screen
+        # D. in start(), replace the splash brand_screen(...) call
+brand_screen(logo_with_brand(110))
+  # splash screen
                      ft.ProgressBar(width=180, color=CYAN))
         await asyncio.sleep(2)
         try:
@@ -1234,6 +1242,9 @@ def main(page: ft.Page):
             print("Visitor disconnected during startup:", exc)
 
     screens.update({k: v for k, v in locals().items() if inspect.isfunction(v)})
+# E. near the bottom, directly under screens.update(...)
+features.install(screens, sb, state)
+
     page.run_task(start)
 
 
