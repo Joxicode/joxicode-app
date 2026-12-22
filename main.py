@@ -1,5 +1,6 @@
 ﻿import asyncio
 import inspect
+import json
 import mimetypes
 import os
 import sys
@@ -82,6 +83,49 @@ def main(page: ft.Page):
     page.services.append(picker)
     screens = {}
     state = {"user": None, "profile": {}, "admin": False}
+
+    # ---------- stay signed in and reopen the last screen ----------
+    prefs = ft.SharedPreferences()  # kept in this browser
+    KEEP = ROOT_SCREENS | {"show_course", "show_session", "show_certificate"}
+    page.on_connect = lambda e: page.update()  # redraw when the browser reconnects
+
+    async def remember(name, args):
+        try:
+            session = sb.auth.get_session()
+            if not session or not state["user"]:
+                return
+            await prefs.set("joxi_refresh", session.refresh_token)
+            if name in KEEP:
+                await prefs.set("joxi_last", json.dumps([uid(), name, list(args)]))
+        except Exception as exc:
+            print("Could not remember screen:", exc)
+
+    async def forget():
+        try:
+            await prefs.remove("joxi_refresh")
+            await prefs.remove("joxi_last")
+        except Exception as exc:
+            print("Could not clear saved login:", exc)
+
+    async def resume():
+        """Sign back in and return to the last screen. False means show the login page."""
+        try:
+            token = await prefs.get("joxi_refresh")
+            if not sb or not token:
+                return False
+            last = await prefs.get("joxi_last")
+            result = await asyncio.to_thread(sb.auth.refresh_session, token)
+            state["user"] = result.user
+            load_profile()
+            if last and state["profile"]:
+                owner, name, args = json.loads(last)
+                admin_screen = name.startswith("show_admin") or name == "show_operations"
+                if owner == uid() and name in KEEP and (state["admin"] or not admin_screen):
+                    screens[name](*args)
+            return True
+        except Exception as exc:
+            print("Could not resume:", exc)
+            return False
 
     # ---------- components ----------
     def toast(message, error=False):
@@ -358,6 +402,11 @@ def main(page: ft.Page):
             elif not (hist and hist[-1] == entry):
                 hist.append(entry)
 
+        if state["user"]:
+            code = caller.f_code
+            page.run_task(remember, name,
+                          [caller.f_locals.get(v) for v in code.co_varnames[: code.co_argcount]])
+
         if len(hist) > 1:
             controls = [
                 ft.TextButton(
@@ -500,6 +549,7 @@ def main(page: ft.Page):
             sb.auth.sign_out()
         except Exception as exc:
             print("Logout error:", exc)
+        page.run_task(forget)
         state.update(user=None, profile={}, admin=False)
         show_auth()
 
@@ -2776,7 +2826,8 @@ def main(page: ft.Page):
         )
         await asyncio.sleep(2)
         try:
-            show_auth()
+            if not await resume():
+                show_auth()
         except Exception as exc:
             print("Visitor disconnected during startup:", exc)
 
