@@ -84,6 +84,9 @@ def main(page: ft.Page):
     page.services.append(picker)
     screens = {}
     state = {"user": None, "profile": {}, "admin": False}
+    # campaign code from a tracking link such as https://yourapp/?ref=5
+    query = urllib.parse.urlparse(page.route or "").query
+    state["ref"] = urllib.parse.parse_qs(query).get("ref", [""])[0][:40]
 
     # ---------- stay signed in and reopen the last screen ----------
     prefs = ft.SharedPreferences()  # kept in this browser
@@ -459,6 +462,7 @@ def main(page: ft.Page):
                         "data": {
                             "username": user.value.strip(),
                             "full_name": full.value.strip(),
+                            "ref": state["ref"],
                         }
                     }
                     result = sb.auth.sign_up(creds)
@@ -1837,9 +1841,24 @@ def main(page: ft.Page):
 
     def show_ads():
         base = env("APP_URL")
+        campaigns = fetch("joxicode_campaigns")
+        try:
+            found = sb.rpc("joxicode_signups").execute().data or []
+            tracked = {r["ref"]: r["total"] for r in found}
+        except Exception as exc:
+            tracked = {}
+            toast(f"Could not count sign-ups: {str(exc)[:90]}", True)
+        channels = {}
+        for c in campaigns:
+            total = tracked.get(str(c["id"]), 0) + int(c.get("signups") or 0)
+            channels[c["channel"]] = channels.get(c["channel"], 0) + total
+        summary = card(text("Sign-ups by channel", 17, bold=True), *[
+            text(f"{name}: {total}") for name, total in
+            sorted(channels.items(), key=lambda item: -item[1])])
 
         def render(c):
-            spent, signups = float(c.get("spent") or 0), int(c.get("signups") or 0)
+            by_link = tracked.get(str(c["id"]), 0)
+            spent, signups = float(c.get("spent") or 0), int(c.get("signups") or 0) + by_link
             link = (
                 f"{base}/?ref={c['id']}"
                 if base
@@ -1915,7 +1934,7 @@ def main(page: ft.Page):
                 text(c.get("description") or "", 13, MUTED),
                 text(f"Budget {money(c.get('budget'))}, spent {money(spent)}", 13, MUTED),
                 text(
-                    f"{signups} sign-ups, cost per sign-up {money(spent / signups) if signups else 'n/a'}",
+                    f"{signups} sign-ups ({by_link} from the link), cost per sign-up {money(spent / signups) if signups else 'n/a'}",
                     13,
                     MUTED,
                 ),
@@ -1936,7 +1955,8 @@ def main(page: ft.Page):
                     "Plan campaigns, track results, show banners in the app.",
                 ),
                 button("New campaign", new_campaign, icon=I.ADD),
-                *records(fetch("joxicode_campaigns"), render, "No campaigns yet."),
+                summary,
+                *records(campaigns, render, "No campaigns yet."),
             ],
             3,
         )
@@ -2020,7 +2040,7 @@ def main(page: ft.Page):
     def edit_campaign(c):
         spent, signups = (
             field("Amount spent so far (₦)"),
-            field("Sign-ups from this campaign"),
+            field("Extra sign-ups not from the link"),
         )
         spent.value, signups.value = (
             str(c.get("spent") or 0),
@@ -2984,7 +3004,7 @@ def main(page: ft.Page):
         await asyncio.sleep(2)
         try:
             if not await resume():
-                show_auth()
+                show_auth(bool(state["ref"]))
         except Exception as exc:
             print("Visitor disconnected during startup:", exc)
 
