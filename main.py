@@ -29,7 +29,7 @@ MUTED, BG, RED, GREEN = "#64748B", "#F4F7FB", "#B42318", "#126B45"
 I = ft.Icons
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
 ROOT_SCREENS = {"show_home", "show_services", "show_history", "show_reward", "show_account",
-                "show_admin", "show_admin_payments", "show_finance", "show_operations"}
+                "show_admin", "show_admin_payments", "show_finance", "show_operations", "show_admin_history"}
 
 def env(key, default=""):
     return os.getenv(key, default).strip()
@@ -315,7 +315,7 @@ def main(page: ft.Page):
             (I.DASHBOARD, "Dashboard", show_admin if admin else show_home),
             (I.TUNE, "Operation", show_operations) if admin else
             (I.APPS, "Services", lambda: nav("show_services")),
-            (I.HISTORY, "History", show_admin_payments if admin else lambda: nav("show_history")),
+            (I.HISTORY, "History", (lambda: nav("show_admin_history")) if admin else lambda: nav("show_history")),
             (I.ACCOUNT_BALANCE, "Finance", show_finance) if admin else\
             (I.CARD_GIFTCARD, "Reward", lambda: nav("show_reward")),
             (I.PERSON, "Profile", show_account),
@@ -396,7 +396,8 @@ def main(page: ft.Page):
         places = {"show_home": 0, "show_admin": 0, "show_notifications": 0, "show_reminders": 0,
                   "show_admin_tickets": 1, "show_history": 2, "show_admin_payments": 2,
                   "show_payment": 2, "show_reward": 3, "show_admin_reward": 1,
-                  "show_finance": 3, "add_entry": 3,
+                  "show_finance": 3, "show_finance_section": 3,
+                  "show_admin_history": 2, "show_records": 2, "add_entry": 3,
                   "show_account": 4, "show_legal": 4, "show_support": 4}
         tab = places.get(name, 1)
 
@@ -2241,143 +2242,193 @@ def main(page: ft.Page):
         )
 
     # ---------- finance ----------
-    def show_finance():
+    FIN = {"venture": ("Venture", "Money coming in", I.TRENDING_UP, GREEN),
+           "reserve": ("Reserve", "Savings, investments and dividends", I.SAVINGS, BLUE),
+           "expense": ("Expense", "Business, personal and giveaways", I.TRENDING_DOWN, RED)}
+
+    def finance_data():
         try:
-            data = (
-                sb.table("joxicode_finance")
-                .select("*")
-                .order("entry_date", desc=True)
-                .limit(1000)
-                .execute()
-                .data
-                or []
-            )
+            data = (sb.table("joxicode_finance").select("*").order("entry_date", desc=True)
+                    .limit(1000).execute().data or [])
         except Exception as exc:
             toast(f"Could not load finance: {str(exc)[:90]}", True)
             data = []
+        groups = {k: [] for k in FIN}
+        for r in data:
+            groups["venture" if r["kind"] == "income" else
+                   "reserve" if r["kind"] in ("asset", "dividend") else "expense"].append(r)
+        return groups
 
-        def bucket(r):
-            return (
-                "venture"
-                if r["kind"] == "income"
-                else "reserve"
-                if r["kind"] in ("asset", "dividend")
-                else "expense"
-            )
+    def finance_total(key, items):
+        field_ = "current_value" if key == "reserve" else "amount"
+        return sum(float(r.get(field_) or r["amount"] or 0) for r in items)
 
-        groups = {
-            k: [r for r in data if bucket(r) == k]
-            for k in ("venture", "reserve", "expense")
-        }
+    def show_finance():
+        groups = finance_data()
+        totals = {k: finance_total(k, v) for k, v in groups.items()}
+        net = totals["venture"] - totals["expense"]
+        shell([header("Finance"),
+               ft.Container(gradient=gradient(), border_radius=22, padding=20, content=column(
+                   [text("Net: venture minus expense", 13, CYAN), text(money(net), 28, WHITE, True)])),
+               *[card(ft.Row([ft.Icon(icon, color=color, size=30), text(title, 20, bold=True)]),
+                      text(money(totals[key]), 26, color, True),
+                      text(f"{about} | {len(groups[key])} entries", 12, MUTED),
+                      button(f"Open {title}", lambda key=key: show_finance_section(key)))
+                 for key, (title, about, icon, color) in FIN.items()]], 3)
 
-        def amount(r):
-            return float(r["amount"] or 0)
-
-        def gift(r):
-            return r["kind"] == "giveaway" or r["account"] == "giveaway"
-
-        venture = sum(amount(r) for r in groups["venture"])
-        saved = sum(amount(r) for r in groups["reserve"])
-        reserve = sum(
-            float(r.get("current_value") or r["amount"] or 0)
-            for r in groups["reserve"]
-        )
-        gifts = sum(amount(r) for r in groups["expense"] if gift(r))
-        business = sum(
-            amount(r)
-            for r in groups["expense"]
-            if r["account"] == "business" and not gift(r)
-        )
-        personal = sum(
-            amount(r)
-            for r in groups["expense"]
-            if r["account"] == "personal" and not gift(r)
-        )
-        spent = sum(amount(r) for r in groups["expense"])
-
-        def line(label, value):
-            return ft.Row(
-                [
-                    text(label, 13, MUTED),
-                    ft.Text(
-                        money(value),
-                        size=14,
-                        weight=ft.FontWeight.BOLD,
-                        color=NAVY,
-                        no_wrap=True,
-                    ),
-                ],
-                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            )
-
-        def total_card(title, value, color, *lines):
-            return card(
-                text(title, 13, MUTED),
-                ft.Text(
-                    money(value),
-                    size=24,
-                    weight=ft.FontWeight.BOLD,
-                    color=color,
-                    no_wrap=True,
-                ),
-                *lines,
-            )
+    def show_finance_section(key):
+        title, about, icon, color = FIN[key]
+        items = finance_data()[key]
+        parts = {}
+        for r in items:
+            name = (r.get("account") if key == "expense" else r.get("category")) or "other"
+            parts[name.title()] = parts.get(name.title(), 0) + float(r["amount"] or 0)
 
         def delete(r):
             try:
                 sb.table("joxicode_finance").delete().eq("id", r["id"]).execute()
             except Exception as exc:
                 return toast(f"Could not delete: {exc}", True)
-            show_finance()
+            show_finance_section(key)
 
         def entry(r):
-            tag = (
-                " / ".join(p for p in [r.get("category"), r.get("party")] if p)
-                or r["kind"].title()
-            )
-            return card(
-                line(tag, amount(r)),
-                text(f"{r.get('note') or ''} ({r['entry_date']})", 12, MUTED),
-                button("Delete", lambda: delete(r), False),
-            )
+            tag = " / ".join(x for x in [r.get("category"), r.get("party")] if x) or r["kind"].title()
+            return card(text(tag, bold=True), text(money(r["amount"]), 18, color, True),
+                        text(f"{r['entry_date']} {r.get('note') or ''}", 12, MUTED),
+                        confirm("Delete", lambda: delete(r)))
 
-        def section(key, add_label):
-            return [
-                button(add_label, lambda: add_entry(key), icon=I.ADD),
-                *records(groups[key][:8], entry, "Nothing here yet."),
-            ]
+        shell([header(title, about),
+               card(text("Total", 13, MUTED), text(money(finance_total(key, items)), 28, color, True),
+                    *[text(f"{n}: {money(v)}", 13) for n, v in parts.items()]),
+               button(f"Add to {title}", lambda: add_entry(key), icon=I.ADD),
+               header("Entries"), *records(items, entry, "Nothing here yet.")], 3)
 
-        shell(
-            [
-                header("Finance", "Venture in, reserve saved, expenses out."),
-                total_card(
-                    "Net (venture minus expenses)",
-                    venture - spent,
-                    GREEN if venture >= spent else RED,
-                ),
-                total_card(
-                    "VENTURE: lessons, ebooks, projects and deals", venture, BLUE
-                ),
-                *section("venture", "Add venture income"),
-                total_card(
-                    "RESERVE: savings and investments",
-                    reserve,
-                    NAVY,
-                    line("Amount put in", saved),
-                ),
-                *section("reserve", "Add to reserve"),
-                total_card(
-                    "EXPENSE",
-                    spent,
-                    RED,
-                    line("Business", business),
-                    line("Personal", personal),
-                    line("Giveaways (family, charity, other)", gifts),
-                ),
-                *section("expense", "Add expense"),
-            ],
-            3,
-        )
+    # ---------- admin history: view, print, analyze ----------
+    AREAS = {  # title: (table, date column, amount column, label columns)
+        "Payments": ("joxicode_payment_submissions", "created_at", "amount", ["purpose", "reference"]),
+        "Orders": ("joxicode_orders", "created_at", "price", ["title", "kind"]),
+        "Projects": ("joxicode_project_requests", "created_at", "quote_amount", ["project_type", "details"]),
+        "Finance": ("joxicode_finance", "entry_date", "amount", ["kind", "category", "note"]),
+        "Support": ("joxicode_support_tickets", "created_at", None, ["message", "reply"]),
+        "Rewards": ("joxicode_rewards", "created_at", "amount", ["status"]),
+        "Signups": (None, "joined", None, ["full_name", "email"]),
+    }
+
+    def area_rows(area, period):
+        table, date, _, _ = AREAS[area]
+        data = rows(table, date) if table else load_users()
+        now = datetime.now(timezone.utc).isoformat()
+        start = {"This month": now[:7], "This year": now[:4]}.get(period, "")
+        return [r for r in data if str(r.get(date) or "").startswith(start)]
+
+    def describe(area, r):
+        _, date, amount, labels = AREAS[area]
+        name = " | ".join(str(r[k]) for k in labels if r.get(k))
+        value = money(r[amount]) if amount and r.get(amount) is not None else ""
+        return str(r.get(date) or "")[:10], name, value, str(r.get("status") or "")
+
+    def analysis(area, data):
+        amount = AREAS[area][2]
+        lines = [f"Records: {len(data)}"]
+        statuses, months = {}, {}
+        for r in data:
+            value = float(r.get(amount) or 0) if amount else 0
+            key = r.get("status") or (r.get("kind") if area == "Finance" else None)
+            if key:
+                count, total = statuses.get(key, (0, 0))
+                statuses[key] = (count + 1, total + value)
+            month = str(r.get(AREAS[area][1]) or "")[:7]
+            count, total = months.get(month, (0, 0))
+            months[month] = (count + 1, total + value)
+        for label, group in (("By status or type", statuses), ("By month", months)):
+            if group:
+                lines.append(label + ":")
+                lines += [f" {k}: {n}" + (f", {money(t)}" if amount else "")
+                          for k, (n, t) in sorted(group.items(), reverse=True)]
+        return lines
+
+    def report_pdf(area, period, data):
+        from io import BytesIO
+        from xml.sax.saxutils import escape
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table
+
+        style = getSampleStyleSheet()
+
+        def para(value, kind="BodyText"):
+            clean = str(value).replace("₦", "NGN ").encode("latin-1", "replace").decode("latin-1")
+            return Paragraph(escape(clean), style[kind])
+
+        table = [[para(h) for h in ("Date", "Details", "Amount", "Status")]]
+        table += [[para(v[:300]) for v in describe(area, r)] for r in data]
+        out = BytesIO()
+        SimpleDocTemplate(out).build([
+            para(f"{NAME}: {area} report ({period})", "Title"),
+            *[para(line) for line in analysis(area, data)], Spacer(1, 12),
+            Table(table, colWidths=[65, 225, 90, 65], repeatRows=1,
+                  style=[("GRID", (0, 0), (-1, -1), 0.5, "#999999"), ("VALIGN", (0, 0), (-1, -1), "TOP")])])
+        return out.getvalue()
+
+    def show_admin_history():
+        shell([header("History", "View, print or analyze each area."), *[
+            card(text(area, 18, bold=True), button("Open", lambda area=area: show_records(area, "All")))
+            for area in AREAS]], 2)
+
+    def show_records(area, period):
+        data = area_rows(area, period)
+        result = column([])
+
+        def view(r):
+            body = "\n".join(f"{k.replace('_', ' ').title()}: {v}" for k, v in r.items()
+                             if v not in (None, "") and not k.endswith("id"))
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text(area), content=ft.Column([ft.Text(body, selectable=True)],
+                                                       scroll=ft.ScrollMode.AUTO, tight=True),
+                actions=[ft.TextButton("Close", on_click=lambda e: page.pop_dialog())]))
+
+        def item(r):
+            date, name, value, status = describe(area, r)
+            actions = [button("View", lambda: view(r), False, I.VISIBILITY)]
+            if area == "Payments" and status == "pending":
+                if str(r.get("purpose", "")).startswith("Network"):
+                    actions.append(button("Approve access", show_net_requests))
+                else:
+                    actions.append(button("Mark verified", lambda: verify(r)))
+            if area == "Support":
+                actions.append(button("Reply", show_admin_tickets, False))
+            return card(text(name[:90], bold=True), text(f"{date} {value} {status}", 12, MUTED),
+                        ft.Row(actions, wrap=True))
+
+        def listing():
+            result.controls = records(data, item, "No records.")
+            result.update()
+
+        def analyze():
+            result.controls = [card(*[text(line) for line in analysis(area, data)])]
+            result.update()
+
+        def print_report():
+            try:
+                store = sb.storage.from_("joxicode-files")
+                path = f"stamped/{uid()}/report_{area.lower()}.pdf"
+                store.upload(path, report_pdf(area, period, data),
+                             {"content-type": "application/pdf", "upsert": "true"})
+                made = store.create_signed_url(path, 3600)
+                url = made.get("signedURL") or made.get("signedUrl")
+            except Exception as exc:
+                return toast(f"Could not create the report: {str(exc)[:100]}", True)
+            result.controls = [card(text("Report ready. Open it, then print from your phone."),
+                                    link_button("Open PDF to print", url, I.PRINT))]
+            result.update()
+
+        result.controls = records(data, item, "No records.")
+        shell([header(area, f"{period} | up to 200 latest records"),
+               ft.Row([button(x, lambda x=x: show_records(area, x), x == period)
+                       for x in ("All", "This month", "This year")], wrap=True),
+               ft.Row([button("View", listing, False, I.LIST),
+                       button("Analyze", analyze, False, I.BAR_CHART),
+                       button("Print", print_report, False, I.PRINT)], wrap=True),
+               result], 2)
 
     def add_entry(bucket):
         names = {
@@ -2435,7 +2486,8 @@ def main(page: ft.Page):
                 except ValueError:
                     return toast("Write the date like 2026-12-18.", True)
                 data["entry_date"] = when.value.strip()
-            insert("joxicode_finance", data, "Saved.", show_finance)
+            insert("joxicode_finance", data, "Saved.",
+                   lambda: (state["history"].pop(), show_finance_section(bucket)))
 
         shell(
             [
