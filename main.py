@@ -28,19 +28,8 @@ load_dotenv()
 MUTED, BG, RED, GREEN = "#64748B", "#F4F7FB", "#B42318", "#126B45"
 I = ft.Icons
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
-ROOT_SCREENS = {
-    "show_home",
-    "show_varsity",
-    "show_network",
-    "show_catalog",
-    "show_projects",
-    "show_account",
-    "show_admin",
-    "show_admin_payments",
-    "show_admin_tickets",
-    "show_operations",
-}
-
+ROOT_SCREENS = {"show_home", "show_services", "show_history", "show_reward", "show_account",
+                "show_admin", "show_admin_payments", "show_admin_reward", "show_operations"}
 
 def env(key, default=""):
     return os.getenv(key, default).strip()
@@ -322,22 +311,14 @@ def main(page: ft.Page):
 
     def shell(controls, tab=0):
         admin = state["admin"]
-        if admin:
-            tabs = [
-                (I.DASHBOARD, "Home", show_admin),
-                (I.PAYMENTS, "Payment", show_admin_payments),
-                (I.FORUM, "Support", show_admin_tickets),
-                (I.TUNE, "Operation", show_operations),
-                (I.PERSON, "Account", show_account),
-            ]
-        else:
-            tabs = [
-                (I.HOME, "Home", show_home),
-                (I.SCHOOL, "Varsity", lambda: nav("show_varsity")),
-                (I.GROUPS, "Network", lambda: nav("show_network")),
-                (I.WORK, "Project", show_projects),
-                (I.PERSON, "Account", show_account),
-            ]
+        tabs = [
+            (I.DASHBOARD, "Dashboard", show_admin if admin else show_home),
+            (I.TUNE, "Operations", show_operations) if admin else
+            (I.APPS, "Services", lambda: nav("show_services")),
+            (I.HISTORY, "History", show_admin_payments if admin else lambda: nav("show_history")),
+            (I.CARD_GIFTCARD, "Reward", lambda: nav("show_admin_reward" if admin else "show_reward")),
+            (I.PERSON, "Profile", show_account),
+        ]
 
         unread = (
             0
@@ -411,6 +392,12 @@ def main(page: ft.Page):
             page.run_task(remember, name,
                           [caller.f_locals.get(v) for v in code.co_varnames[: code.co_argcount]])
 
+        places = {"show_home": 0, "show_admin": 0, "show_notifications": 0, "show_reminders": 0,
+                  "show_admin_tickets": 1, "show_history": 2, "show_admin_payments": 2,
+                  "show_payment": 2, "show_reward": 3, "show_admin_reward": 3,
+                  "show_account": 4, "show_legal": 4, "show_support": 4}
+        tab = places.get(name, 1)
+
         if len(hist) > 1:
             controls = [
                 ft.TextButton(
@@ -447,6 +434,8 @@ def main(page: ft.Page):
         email = field("Email address", I.MAIL_OUTLINE)
         password = field("Password", I.LOCK_OUTLINE, password=True)
 
+        invite = field("Referral code (optional)", I.CARD_GIFTCARD)
+
         def submit():
             if not sb:
                 return toast("Set SUPABASE_URL and SUPABASE_ANON_KEY.", True)
@@ -463,6 +452,7 @@ def main(page: ft.Page):
                             "username": user.value.strip(),
                             "full_name": full.value.strip(),
                             "ref": state["ref"],
+                            "code": (invite.value or "").strip(),
                         }
                     }
                     result = sb.auth.sign_up(creds)
@@ -494,7 +484,7 @@ def main(page: ft.Page):
                 "Create your account" if signup else "Welcome back",
                 "Join Joxicode" if signup else "Sign in to continue",
             ),
-            *([full, user] if signup else []),
+            *([full, user, invite] if signup else []),
             email,
             password,
             button("Create account" if signup else "Login", submit),
@@ -544,6 +534,12 @@ def main(page: ft.Page):
                     "This account is disabled. Contact Joxicode support.", True
                 )
             state.update(profile=data, admin=data.get("role") == "admin")
+            code = (user.user_metadata or {}).get("code")
+            if code:
+                try:
+                    sb.rpc("joxicode_use_code", {"p_code": code}).execute()
+                except Exception as exc:
+                    print("Referral code:", exc)
             go_home()
         except Exception as exc:
             show_auth()
@@ -770,7 +766,7 @@ def main(page: ft.Page):
                             else []
                         ),
                     ),
-                    "Choose a lesson, ebook or project to get started.",
+                    "Choose a course or project to get started.",
                 ),
             ]
         )
@@ -975,9 +971,15 @@ def main(page: ft.Page):
         )
         shell(
             [
-                header("Account", getattr(state["user"], "email", "")),
+                header("Profile", getattr(state["user"], "email", "")),
                 card(full, user, password, button("Save changes", save)),
-                *history,
+                header("More"),
+                button("Help and support", show_admin_tickets if admin else show_support, False, I.HELP),
+                link_button("Send app feedback on WhatsApp", wa("Joxicode app feedback: "), I.FEEDBACK),
+                link_button("Share the app", "https://wa.me/?text=" + urllib.parse.quote(
+                    f"Join me on Joxicode {env('APP_URL')}"), I.SHARE),
+                header("Legal and information"),
+                *[button(name, lambda name=name: show_legal(name), False, I.DESCRIPTION) for name in LEGAL],
                 button("Logout", logout, False, I.LOGOUT),
             ],
             4,
@@ -1222,31 +1224,33 @@ def main(page: ft.Page):
 
     def show_admin_tickets():
         def render(t):
-            reply = field("Reply", lines=2)
-            reply.value = t.get("reply") or ""
+            reply = field("Write a reply", lines=2)
+            sent = text("", 13, BLUE)
+            sent.value = f"Sent:\n{t['reply']}" if t.get("reply") else "Not answered yet."
 
             def send():
+                new = (reply.value or "").strip()
+                if not new:
+                    return toast("Type a reply first.", True)
+                thread = f"{t['reply']}\n{new}" if t.get("reply") else new
                 try:
-                    sb.table("joxicode_support_tickets").update(
-                        {"reply": reply.value}
-                    ).eq("id", t["id"]).execute()
+                    done = sb.table("joxicode_support_tickets").update(
+                        {"reply": thread}).eq("id", t["id"]).execute()
                 except Exception as exc:
                     return toast(f"Could not reply: {exc}", True)
-                notify([t["user_id"]], "Support reply", reply.value)
+                if not done.data:
+                    return toast("Reply was not saved. Check your database rules.", True)
+                t["reply"] = thread
+                sent.value, reply.value = f"Sent:\n{thread}", ""
+                page.update()
+                notify([t["user_id"]], "Support reply", new)
+                toast("Reply sent.")
 
-            return card(
-                text(t.get("message")), reply, button("Send reply", send, False)
-            )
+            return card(text(t.get("message"), bold=True), sent, reply,
+                        button("Send reply", send, icon=I.SEND))
 
-        shell(
-            [
-                header("Support inbox"),
-                *records(
-                    fetch("joxicode_support_tickets"), render, "No messages yet."
-                ),
-            ],
-            2,
-        )
+        shell([header("Support inbox"),
+               *records(fetch("joxicode_support_tickets"), render, "No messages yet.")], 1)
 
     def show_admin_users():
         shell(
@@ -1323,7 +1327,7 @@ def main(page: ft.Page):
 
         shell(
             [
-                header("Projects"),
+                header("Project"),
                 button("Request a project", show_quote, icon=I.ADD),
                 *records(
                     fetch("joxicode_project_requests", True),
@@ -1383,46 +1387,38 @@ def main(page: ft.Page):
             3,
         )
 
+    def menu_cards(items):
+        return [card(ft.Icon(icon, color=BLUE, size=30), text(name, 18, bold=True), text(about, 13, MUTED),
+                     button(f"Open {name}", go)) for icon, name, about, go in items]
+
     def show_operations():
-        unpaid = fetch("joxicode_orders", status="unpaid")
-        shell(
-            [
-                header("Operation"),
-                button(
-                    "Add lesson",
-                    lambda: publish("joxicode_lessons", "Lesson"),
-                    icon=I.SCHOOL,
-                ),
-                button("Live classes", show_live_admin, icon=I.VIDEOCAM),
-                button(
-                    "Network posts", lambda: nav("show_network"), icon=I.GROUPS
-                ),
-                button("Courses, sessions and images", show_content, icon=I.IMAGE),
-                button("Project requests", show_admin_projects, icon=I.WORK),
-                button("Send notice or reminder", broadcast, False, I.CAMPAIGN),
-                button("Ads and promotions", show_ads, False, I.ADS_CLICK),
-                button("Finance", show_finance, False, I.ACCOUNT_BALANCE),
-                button("Users", show_admin_users, False, I.PEOPLE),
-                header("Stopped before paying"),
-                *records(
-                    unpaid,
-                    lambda o: card(
-                        text(o["title"], bold=True),
-                        button(
-                            "Send reminder",
-                            lambda: notify(
-                                [o["user_id"]],
-                                "Reminder",
-                                f"Complete your payment for {o['title']}.",
-                            ),
-                            False,
-                        ),
-                    ),
-                    "No one right now.",
-                ),
-            ],
-            3,
-        )
+        shell([header("Operations", "Run your business from here."), *menu_cards([
+            (I.SCHOOL, "Varsity", "Lessons, live classes, sessions and images.", show_admin_varsity),
+            (I.GROUPS, "Network", "Posts, payment approvals and subscribers.", lambda: nav("show_network")),
+            (I.WORK, "Project", "Requests, quotations and progress.", show_admin_projects),
+            (I.CAMPAIGN, "Campaign", "Ads, notices and payment reminders.", show_admin_campaign),
+            (I.ACCOUNT_BALANCE, "Finance", "Income, reserve and expenses.", show_finance),
+            (I.SUPPORT_AGENT, "Support", "Read and reply to user messages.", show_admin_tickets),
+            (I.PEOPLE, "Users", "Everyone who has joined.", show_admin_users)])], 1)
+
+    def show_admin_varsity():
+        shell([header("Varsity"),
+               button("Add lesson", lambda: publish("joxicode_lessons", "Lesson"), icon=I.ADD),
+               button("Live classes", show_live_admin, False, I.VIDEOCAM),
+               button("Courses, sessions and images", show_content, False, I.IMAGE)], 1)
+
+    def show_admin_campaign():
+        def remind(o):
+            notify([o["user_id"]], "Reminder", f"Complete your payment for {o['title']}.")
+
+        shell([header("Campaign"),
+               button("Ads and promotions", show_ads, icon=I.ADS_CLICK),
+               button("Send notice or reminder", broadcast, False, I.CAMPAIGN),
+               header("Stopped before paying"),
+               *records(fetch("joxicode_orders", status="unpaid"),
+                        lambda o: card(text(o["title"], bold=True),
+                                       button("Send reminder", lambda o=o: remind(o), False)),
+                        "No one right now.")], 1)
 
     def notify(ids, title, message):
         ids = ids or [u["id"] for u in members() if u.get("role") != "admin"]
@@ -2918,15 +2914,8 @@ def main(page: ft.Page):
                    [header("Network", "News, job openings, updates and referral bonuses."),
                     card(text(f"{money(FEE)} for 30 days", 22, bold=True),
                          button("Subscribe", subscribe, icon=I.STAR)),
-                    card(friend, button("Use code", lambda: rpc(
-                        "joxicode_use_code", {"p_code": friend.value or ""}, "Code saved.", show_network), False))])
-        shell([*content, card(
-            text("Invite and earn", 17, bold=True),
-            ft.Text(f"Your code: {code}", size=20, selectable=True),
-            text(f"Earn {money(REWARD)} or bonus days when a friend's first subscription is approved.", 13),
-            text(f"Joined: {len(mine)} | Waiting for reward: "
-                 f"{sum(r['status'] == 'earned' for r in mine)} | Rewarded: "
-                 f"{sum(r['status'] == 'paid' for r in mine)}", 13))], 2)
+                    ])
+        shell(content, 1)
 
     def admin_home():
         title, body, link = field("Title"), field("Details", lines=4), field("Link (https://...)")
@@ -2946,7 +2935,6 @@ def main(page: ft.Page):
         shell([header("Network control"),
                button("Payments to approve", show_net_requests, icon=I.PAYMENTS),
                button("Subscribers", show_net_members, False, I.PEOPLE),
-               button("Referrals and rewards", show_net_referrals, False, I.CARD_GIFTCARD),
                button("Community chat", show_chat, False, I.FORUM),
                card(kind, title, body, link, image_row, button("Publish", publish)),
                *[post_card(p, True) for p in rows("joxicode_network_posts")]], 3)
@@ -2994,6 +2982,108 @@ def main(page: ft.Page):
                 *(actions if r["status"] == "earned" else []))
 
         shell([header("Referrals"), *records(rows("joxicode_referrals"), item, "No referrals yet.")], 3)
+
+    # ---------- services, history, reward, legal ----------
+    def wa(message):
+        return "https://wa.me/2349060822880?text=" + urllib.parse.quote(message)
+
+    def show_services():
+        shell([header("Services", "Choose what you need."), *[
+            card(ft.Icon(icon, color=BLUE, size=32), text(name, 19, bold=True), text(about, 13, MUTED),
+                 button(f"Open {name}", lambda target=target: nav(target)))
+            for icon, name, about, target in [
+                (I.SCHOOL, "Varsity", "Courses, live classes and certificates.", "show_varsity"),
+                (I.WORK, "Project", "Request a website, app or system.", "show_projects"),
+                (I.GROUPS, "Network", "News, jobs, updates and community.", "show_network")]]])
+
+    def show_history():
+        shell([header("History", "Your orders, payments and projects."), *records(
+            fetch("joxicode_orders", True),
+            lambda o: card(text(o["title"], bold=True), text(
+                f"{money(o.get('price'))} | {o['status']} | {str(o.get('created_at'))[:10]}", 13, MUTED),
+                *([button("Complete payment", lambda o=o: show_payment(o), False)]
+                  if o["status"] == "unpaid" else [])), "No orders yet."),
+            header("Payments"), *records(
+                fetch("joxicode_payment_submissions", True),
+                lambda x: card(text(money(x.get("amount")), bold=True),
+                               text(f"{x.get('purpose')}: {x.get('status')}", 13, MUTED)), "No payments yet."),
+            header("Projects"), *records(
+                fetch("joxicode_project_requests", True), request_card, "No projects yet.")])
+
+    def reward_rows():
+        try:
+            return sb.table("joxicode_rewards").select("*").order("id", desc=True).limit(200).execute().data or []
+        except Exception as exc:
+            toast(f"Could not load rewards: {str(exc)[:90]}", True)
+            return []
+
+    def show_reward():
+        mine = [r for r in reward_rows() if r["referrer"] == uid()]
+        due = sum(float(r["amount"]) for r in mine if r["status"] == "due")
+        paid = sum(float(r["amount"]) for r in mine if r["status"] == "paid")
+        code = uid()[:8]
+        friend = field("Have a friend's code? (new customers)")
+
+        def use():
+            try:
+                sb.rpc("joxicode_use_code", {"p_code": friend.value or ""}).execute()
+            except Exception as exc:
+                return toast(f"Code not saved: {str(exc)[:90]}", True)
+            toast("Code saved.")
+
+        invite = f"Join Joxicode {env('APP_URL')} and use my code {code} when you sign up."
+        shell([header("Reward", "Earn cash when people you invite pay for any service."),
+               card(text("To be paid", 13, MUTED), text(money(due), 28, BLUE, True),
+                    text(f"Already paid: {money(paid)}", 13, MUTED),
+                    *([link_button("Request payout on WhatsApp", wa(
+                        f"Referral payout request. Code {code}, amount {money(due)}"), I.PAYMENTS)] if due else [])),
+               card(text("Your code", 13, MUTED), ft.Text(code, size=24, selectable=True),
+                    link_button("Invite on WhatsApp", "https://wa.me/?text=" + urllib.parse.quote(invite), I.SHARE)),
+               card(friend, button("Use code", use, False)),
+               *[card(text(money(r["amount"]), bold=True), text(f"{r['status']} | {r['created_at'][:10]}", 13, MUTED))
+                 for r in mine]])
+
+    def show_admin_reward():
+        who = {u["id"]: u.get("full_name") or u.get("username") or "Member" for u in members()}
+
+        def pay(r):
+            try:
+                done = sb.table("joxicode_rewards").update({"status": "paid"}).eq("id", r["id"]).eq(
+                    "status", "due").execute()
+            except Exception as exc:
+                return toast(f"Could not save: {exc}", True)
+            if done.data:
+                notify([r["referrer"]], "Referral reward paid", f"{money(r['amount'])} has been paid to you.")
+            show_admin_reward()
+
+        shell([header("Rewards", "Send the cash first, then mark it paid."), *records(
+            reward_rows(), lambda r: card(
+                text(f"{who.get(r['referrer'], 'Member')}: {money(r['amount'])}", bold=True),
+                text(f"Invited {who.get(r['user_id'], 'Member')} | {r['status']}", 13, MUTED),
+                *([button("I have paid cash", lambda r=r: pay(r))] if r["status"] == "due" else [])),
+            "No rewards yet.")])
+
+    LEGAL = {
+        "Privacy Policy": "We collect your name, username, email, orders, payment references, project details, "
+            "messages and referral records to run your account and services. Our hosting and database "
+            "providers process this data for us. We do not sell it. Never send your PIN, password or OTP. "
+            "You may ask to see, correct or delete your data through Help and support, subject to records "
+            "the law requires us to keep.",
+        "Terms of Use": "Give accurate details and keep your password safe. Do not share or resell course "
+            "materials, abuse other members or post unlawful content. We may disable accounts that break "
+            "these terms. Project work follows the quotation you accept. A certificate confirms course "
+            "completion and is not a government accreditation. We do not guarantee jobs or income.",
+        "Payments and Refunds": "Pay only to the account shown in the app. Access starts after we confirm "
+            "payment. If you paid twice, paid the wrong amount or did not receive the service, contact "
+            "support within 7 days for review and any refund due.",
+        "Referral Terms": "You earn a cash bonus, currently 10%, on verified payments by a new customer who "
+            "used your code. No bonus for referring yourself, unverified or refunded payments, or fraud. "
+            "Request payout on WhatsApp. We may change the rate for future payments.",
+        "About Joxicode": "Joxicode Technologies. Learn. Build. Monetize. Contact us on WhatsApp 09060822880.",
+    }
+
+    def show_legal(name):
+        shell([header(name), card(text(LEGAL[name], 14)), button("Close", go_back, False, I.CLOSE)])
 
     # ---------- startup ----------
     async def start():
