@@ -29,7 +29,7 @@ MUTED, BG, RED, GREEN = "#64748B", "#F4F7FB", "#B42318", "#126B45"
 I = ft.Icons
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
 ROOT_SCREENS = {"show_home", "show_services", "show_history", "show_reward", "show_account",
-                "show_admin", "show_admin_payments", "show_admin_reward", "show_operations"}
+                "show_admin", "show_admin_payments", "show_finance", "show_operations"}
 
 def env(key, default=""):
     return os.getenv(key, default).strip()
@@ -112,7 +112,7 @@ def main(page: ft.Page):
             load_profile()
             if last and state["profile"]:
                 owner, name, args = json.loads(last)
-                admin_screen = name.startswith("show_admin") or name == "show_operations"
+                admin_screen = name.startswith("show_admin") or name in ("show_operations", "show_finance")
                 if owner == uid() and name in KEEP and (state["admin"] or not admin_screen):
                     screens[name](*args)
             return True
@@ -313,10 +313,11 @@ def main(page: ft.Page):
         admin = state["admin"]
         tabs = [
             (I.DASHBOARD, "Dashboard", show_admin if admin else show_home),
-            (I.TUNE, "Operations", show_operations) if admin else
+            (I.TUNE, "Operation", show_operations) if admin else
             (I.APPS, "Services", lambda: nav("show_services")),
             (I.HISTORY, "History", show_admin_payments if admin else lambda: nav("show_history")),
-            (I.CARD_GIFTCARD, "Reward", lambda: nav("show_admin_reward" if admin else "show_reward")),
+            (I.ACCOUNT_BALANCE, "Finance", show_finance) if admin else\
+            (I.CARD_GIFTCARD, "Reward", lambda: nav("show_reward")),
             (I.PERSON, "Profile", show_account),
         ]
 
@@ -394,7 +395,8 @@ def main(page: ft.Page):
 
         places = {"show_home": 0, "show_admin": 0, "show_notifications": 0, "show_reminders": 0,
                   "show_admin_tickets": 1, "show_history": 2, "show_admin_payments": 2,
-                  "show_payment": 2, "show_reward": 3, "show_admin_reward": 3,
+                  "show_payment": 2, "show_reward": 3, "show_admin_reward": 1,
+                  "show_finance": 3, "add_entry": 3,
                   "show_account": 4, "show_legal": 4, "show_support": 4}
         tab = places.get(name, 1)
 
@@ -436,6 +438,18 @@ def main(page: ft.Page):
 
         invite = field("Referral code (optional)", I.CARD_GIFTCARD)
 
+        agree = ft.Checkbox(label="I agree to the Terms of Use and Privacy Policy")
+
+        def read(name):
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text(name),
+                content=ft.Column([ft.Text(LEGAL[name])], scroll=ft.ScrollMode.AUTO, tight=True),
+                actions=[ft.TextButton("Close", on_click=lambda e: page.pop_dialog())]))
+
+        consent = [agree, ft.Row([
+            ft.TextButton("Read Terms of Use", on_click=lambda e: read("Terms of Use")),
+            ft.TextButton("Read Privacy Policy", on_click=lambda e: read("Privacy Policy"))], wrap=True)]
+
         def submit():
             if not sb:
                 return toast("Set SUPABASE_URL and SUPABASE_ANON_KEY.", True)
@@ -444,6 +458,8 @@ def main(page: ft.Page):
                 return toast("Fill in all the fields.", True)
             if signup and len(password.value) < 8:
                 return toast("Use at least 8 characters for your password.", True)
+            if signup and not agree.value:
+                return toast("Tick the box to accept the Terms and Privacy Policy.", True)
             creds = {"email": email.value.strip(), "password": password.value}
             try:
                 if signup:
@@ -452,6 +468,7 @@ def main(page: ft.Page):
                             "username": user.value.strip(),
                             "full_name": full.value.strip(),
                             "ref": state["ref"],
+                            "accepted_terms": datetime.now(timezone.utc).isoformat(),
                             "code": (invite.value or "").strip(),
                         }
                     }
@@ -487,7 +504,10 @@ def main(page: ft.Page):
             *([full, user, invite] if signup else []),
             email,
             password,
+            *(consent if signup else []),
             button("Create account" if signup else "Login", submit),
+            *([] if signup else [ft.TextButton("Forgot password? Contact us on WhatsApp", url=wa(
+                "Hello Joxicode, I forgot my password. My account email is: "))]),
             ft.TextButton(
                 "I already have an account" if signup else "Create an account",
                 on_click=lambda e: show_auth(not signup),
@@ -500,6 +520,40 @@ def main(page: ft.Page):
         )
         screen(ft.SafeArea(expand=True, content=page_body))
         reveal(page_body)
+
+    def show_forgot():
+        email = field("Email address", I.MAIL_OUTLINE)
+        code = field("Code from your email", I.PIN)
+        password = field("New password (8 or more characters)", I.LOCK_OUTLINE, password=True)
+
+        def send():
+            if not sb or not (email.value or "").strip():
+                return toast("Type your email address.", True)
+            try:
+                sb.auth.reset_password_for_email(email.value.strip())
+            except Exception as exc:
+                return toast(f"Could not send: {exc}", True)
+            toast("If that email has an account, a code is on its way.")
+
+        def reset():
+            if not sb or not email.value or not code.value or len(password.value or "") < 8:
+                return toast("Enter your email, the code and a new password.", True)
+            try:
+                sb.auth.verify_otp({"email": email.value.strip(), "token": code.value.strip(),
+                                    "type": "recovery"})
+                sb.auth.update_user({"password": password.value})
+                sb.auth.sign_out()
+            except Exception as exc:
+                return toast(f"Could not reset: {exc}", True)
+            show_auth()
+            toast("Password changed. Sign in with the new one.")
+
+        screen(ft.SafeArea(expand=True, content=ft.Container(column([
+            card(header("Reset password", "Get a code by email, then choose a new password."),
+                 email, button("Send code", send), code, password,
+                 button("Change password", reset),
+                 ft.TextButton("Back to login", on_click=lambda e: show_auth()))],
+            scroll=ft.ScrollMode.AUTO), padding=16, expand=True)))
 
     def load_profile():
         user = state["user"]
@@ -534,6 +588,10 @@ def main(page: ft.Page):
                     "This account is disabled. Contact Joxicode support.", True
                 )
             state.update(profile=data, admin=data.get("role") == "admin")
+            try:
+                sb.rpc("joxicode_seen").execute()
+            except Exception as exc:
+                print("Last login:", exc)
             code = (user.user_metadata or {}).get("code")
             if code:
                 try:
@@ -1252,22 +1310,141 @@ def main(page: ft.Page):
         shell([header("Support inbox"),
                *records(fetch("joxicode_support_tickets"), render, "No messages yet.")], 1)
 
+    def day(value):
+        return str(value)[:16].replace("T", " ") if value else "Never"
+
+    def confirm(label, action):
+        """A button that must be tapped twice."""
+        armed = []
+        btn = ft.Button(content=text(label, bold=True))
+
+        def click(e):
+            if armed:
+                return action()
+            armed.append(True)
+            btn.content = text("Tap again to confirm", color=RED, bold=True)
+            btn.update()
+
+        btn.on_click = click
+        return btn
+
+    def load_users():
+        try:
+            return sb.rpc("joxicode_admin_users").execute().data or []
+        except Exception as exc:
+            toast(f"Could not load users: {str(exc)[:90]}", True)
+            return []
+
     def show_admin_users():
-        shell(
-            [
-                header("Users"),
-                *records(
-                    members(),
-                    lambda x: card(
-                        text(x.get("username"), bold=True),
-                        text(x.get("full_name", ""), 13, MUTED),
-                        text(x.get("role"), 12, BLUE),
-                    ),
-                    "No users yet.",
-                ),
-            ],
-            3,
-        )
+        everyone = load_users()
+        search = field("Search name, username or email", I.SEARCH)
+        show = dropdown("Show", ["All", "Active", "Disabled", "Admins"])
+        show.value = "All"
+        found = column([])
+
+        def draw(update=True):
+            q = (search.value or "").lower()
+            keep = {"All": lambda u: True, "Active": lambda u: u["is_active"],
+                    "Disabled": lambda u: not u["is_active"],
+                    "Admins": lambda u: u["role"] == "admin"}[show.value or "All"]
+            match = [u for u in everyone if keep(u) and
+                     q in f"{u['full_name']} {u['username']} {u['email']}".lower()]
+            found.controls = records(match[:50], lambda u: card(
+                text(u["full_name"] or u["username"], 17, bold=True),
+                text(f"@{u['username']} | {u['email']}", 13, MUTED),
+                text(f"{u['role']} | {'Active' if u['is_active'] else 'Disabled'}", 13,
+                     GREEN if u["is_active"] else RED, True),
+                text(f"Signed up: {day(u['joined'])}", 12, MUTED),
+                text(f"Last login: {day(u['last_login'])}", 12, MUTED),
+                button("Manage", lambda u=u: show_user(u), False, I.MANAGE_ACCOUNTS)), "No users found.")
+            if update:
+                found.update()
+
+        search.on_change = lambda e: draw()
+        show.on_select = lambda e: draw()
+        draw(False)
+        active = sum(u["is_active"] for u in everyone)
+        shell([header("Users", f"{len(everyone)} members, {active} active"), search, show, found], 1)
+
+    def show_user(u):
+        full, username = field("Full name"), field("Username")
+        full.value, username.value = u["full_name"], u["username"]
+        message = field("Message to this user", lines=2)
+
+        def change(**data):
+            new = {**u, **data}
+            try:
+                sb.rpc("joxicode_admin_update", {
+                    "p_id": u["id"], "p_full": new["full_name"], "p_username": new["username"],
+                    "p_role": new["role"], "p_active": new["is_active"]}).execute()
+            except Exception as exc:
+                return toast(f"Could not update: {str(exc)[:100]}", True)
+            u.update(data)
+            show_user(u)
+            toast("User updated.")
+
+        def send():
+            body = (message.value or "").strip()
+            if not body:
+                return toast("Type a message.", True)
+            notify([u["id"]], "Message from Joxicode", body)
+            message.value = ""
+            message.update()
+
+        orders = rows("joxicode_orders", user_id=u["id"])
+        payments = rows("joxicode_payment_submissions", user_id=u["id"])
+        projects = rows("joxicode_project_requests", user_id=u["id"])
+        invited = rows("joxicode_referrals", referrer=u["id"])
+        total = sum(float(x.get("amount") or 0) for x in payments if x["status"] == "verified")
+        def reset_password():
+            import secrets
+            temp = secrets.token_urlsafe(8)
+            try:
+                sb.rpc("joxicode_admin_set_password", {"p_id": u["id"], "p_password": temp}).execute()
+            except Exception as exc:
+                return toast(f"Could not reset: {str(exc)[:120]}", True)
+            note = (f"Your Joxicode temporary password is: {temp}\n"
+                    "Sign in, then change it under Profile.")
+            page.show_dialog(ft.AlertDialog(
+                title=ft.Text("Temporary password"),
+                content=ft.Text(f"{temp}\n\nShown only once. Send it to {u['email']}'s owner only.",
+                                selectable=True),
+                actions=[ft.TextButton("Send on WhatsApp",
+                                       url="https://wa.me/?text=" + urllib.parse.quote(note)),
+                         ft.TextButton("Close", on_click=lambda e: page.pop_dialog())]))
+
+        def delete():
+            try:
+                sb.rpc("joxicode_admin_delete", {"p_id": u["id"]}).execute()
+            except Exception as exc:
+                return toast(f"Could not delete: {str(exc)[:120]}", True)
+            del state["history"][-2:]
+            show_admin_users()
+            toast("Account deleted.")
+
+        access = [] if u["id"] == uid() else [card(
+            text("Account control", 17, bold=True),
+            confirm("Disable account" if u["is_active"] else "Enable account",
+                    lambda: change(is_active=not u["is_active"])),
+            confirm("Remove admin" if u["role"] == "admin" else "Make admin",
+                    lambda: change(role="user" if u["role"] == "admin" else "admin")),
+            confirm("Set temporary password", reset_password),
+            text("Deleting removes the account, purchases and payment history. It cannot be undone.", 12, RED),
+            confirm("Delete account", delete))]
+
+        shell([header(u["full_name"] or u["username"], u["email"]),
+               card(text(f"Status: {'Active' if u['is_active'] else 'Disabled'} | Role: {u['role']}", bold=True),
+                    text(f"Signed up: {day(u['joined'])}"), text(f"Last login: {day(u['last_login'])}"),
+                    text(f"Verified payments: {money(total)}"),
+                    text(f"Orders {len(orders)} | Projects {len(projects)} | Referrals {len(invited)}")),
+               card(text("Details", 17, bold=True), full, username, button("Save details", lambda: change(
+                   full_name=(full.value or "").strip(), username=(username.value or "").strip()))),
+               card(message, button("Send message", send, icon=I.SEND)),
+               *access,
+               header("Recent orders"),
+               *records(orders[:10], lambda o: card(text(o["title"], bold=True),
+                        text(f"{money(o.get('price'))} | {o['status']} | {day(o.get('created_at'))}", 12, MUTED)),
+                        "No orders.")], 1)
 
     def reminders():
         """(text, button label, action) for everything left halfway."""
@@ -1392,12 +1569,12 @@ def main(page: ft.Page):
                      button(f"Open {name}", go)) for icon, name, about, go in items]
 
     def show_operations():
-        shell([header("Operations", "Run your business from here."), *menu_cards([
+        shell([header("Operation", "Run your business from here."), *menu_cards([
             (I.SCHOOL, "Varsity", "Lessons, live classes, sessions and images.", show_admin_varsity),
             (I.GROUPS, "Network", "Posts, payment approvals and subscribers.", lambda: nav("show_network")),
             (I.WORK, "Project", "Requests, quotations and progress.", show_admin_projects),
             (I.CAMPAIGN, "Campaign", "Ads, notices and payment reminders.", show_admin_campaign),
-            (I.ACCOUNT_BALANCE, "Finance", "Income, reserve and expenses.", show_finance),
+            (I.CARD_GIFTCARD, "Reward", "Referral bonuses to pay.", lambda: nav("show_admin_reward")),
             (I.SUPPORT_AGENT, "Support", "Read and reply to user messages.", show_admin_tickets),
             (I.PEOPLE, "Users", "Everyone who has joined.", show_admin_users)])], 1)
 
