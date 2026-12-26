@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import inspect
 import json
 import mimetypes
@@ -2753,7 +2753,7 @@ def main(page: ft.Page):
                       button("End class", lambda r=r: end_class(r), False)) for r in live_rows(key)]], 3)
 
     # ---------- network live chat ----------
-    def show_network():
+    def show_chat():
         admin = state["admin"]
         feed = ft.Column(height=380, spacing=8, scroll=ft.ScrollMode.AUTO, auto_scroll=True)
         message = field("Write a message", lines=2)
@@ -2817,6 +2817,163 @@ def main(page: ft.Page):
                 await asyncio.sleep(3)
 
         page.run_task(listen)
+
+    # ---------- paid network ----------
+    FEE = parse_amount(env("NETWORK_FEE")) or 1000
+    REWARD = parse_amount(env("REFERRAL_REWARD")) or 200
+
+    def rows(table, order="created_at", **match):
+        try:
+            q = sb.table(table).select("*")
+            for k, v in match.items():
+                q = q.eq(k, v)
+            return q.order(order, desc=True).limit(200).execute().data or []
+        except Exception as exc:
+            toast(f"Could not load: {str(exc)[:90]}", True)
+            return []
+
+    def run(action, ok, then=None):
+        try:
+            action()
+        except Exception as exc:
+            return toast(f"Could not do that: {str(exc)[:120]}", True)
+        if then:
+            then()
+        toast(ok)
+
+    def rpc(name, args, ok, then):
+        run(lambda: sb.rpc(name, args).execute(), ok, then)
+
+    def names():
+        return {p["id"]: p.get("full_name") or p.get("username") or "Member"
+                for p in rows("joxicode_profiles")}
+
+    def expiry():
+        found = rows("joxicode_network_members", "expires_at", user_id=uid())
+        if not found:
+            return None
+        end = datetime.fromisoformat(found[0]["expires_at"].replace("Z", "+00:00"))
+        return end if end > datetime.now(timezone.utc) else None
+
+    def post_card(p, admin=False):
+        extra = []
+        if p.get("image_url"):
+            extra.append(ft.Image(src=p["image_url"], height=160, fit=ft.BoxFit.COVER, border_radius=12))
+        if p.get("link"):
+            extra.append(link_button("Open link", p["link"], I.OPEN_IN_NEW))
+        if admin:
+            extra.append(button("Delete", lambda: run(
+                lambda: sb.table("joxicode_network_posts").delete().eq("id", p["id"]).execute(),
+                "Deleted.", show_network), False))
+        return card(text(p["kind"].upper(), 11, "#1D4ED8", True), text(p["title"], 17, bold=True),
+                    text(p.get("body") or "", 14), *extra)
+
+    def subscribe():
+        def go():
+            mine = rows("joxicode_orders", user_id=uid(), kind="network")
+            order = next((o for o in mine if o["status"] == "unpaid"), None)
+            if any(o["status"] == "submitted" for o in mine):
+                return toast("Your payment is waiting for approval.")
+            if not order:
+                order = sb.table("joxicode_orders").insert({
+                    "user_id": uid(), "kind": "network", "price": FEE,
+                    "title": f"Network 30 days #{len(mine) + 1}"}).execute().data[0]
+            show_payment(order)
+        try:
+            go()
+        except Exception as exc:
+            toast(f"Could not start: {str(exc)[:120]}", True)
+
+    def show_network():
+        if state["admin"]:
+            return admin_home()
+        end = expiry()
+        code = uid()[:8]
+        friend = field("Friend's referral code (before your first approval)")
+        mine = rows("joxicode_referrals", referrer=uid())
+        content = ([header("Network", f"Active until {end:%d %B %Y}"),
+                    button("Community chat", show_chat, False, I.FORUM),
+                    *records(rows("joxicode_network_posts"), post_card, "No posts yet."),
+                    button("Renew 30 days", subscribe, False)] if end else
+                   [header("Network", "News, job openings, updates and referral bonuses."),
+                    card(text(f"{money(FEE)} for 30 days", 22, bold=True),
+                         button("Subscribe", subscribe, icon=I.STAR)),
+                    card(friend, button("Use code", lambda: rpc(
+                        "joxicode_use_code", {"p_code": friend.value or ""}, "Code saved.", show_network), False))])
+        shell([*content, card(
+            text("Invite and earn", 17, bold=True),
+            ft.Text(f"Your code: {code}", size=20, selectable=True),
+            text(f"Earn {money(REWARD)} or bonus days when a friend's first subscription is approved.", 13),
+            text(f"Joined: {len(mine)} | Waiting for reward: "
+                 f"{sum(r['status'] == 'earned' for r in mine)} | Rewarded: "
+                 f"{sum(r['status'] == 'paid' for r in mine)}", 13))], 2)
+
+    def admin_home():
+        title, body, link = field("Title"), field("Details", lines=4), field("Link (https://...)")
+        kind = dropdown("Type", ["News", "Update", "Job", "Referral bonus", "Sponsored"])
+        kind.value = "News"
+        image, image_row = media_field("Image link", ["png", "jpg", "jpeg", "webp"])
+
+        def publish():
+            url = (link.value or "").strip()
+            if not (title.value or "").strip() or (url and not url.startswith("https://")):
+                return toast("Add a title. Links must start with https://", True)
+            run(lambda: sb.table("joxicode_network_posts").insert({
+                "kind": kind.value, "title": title.value.strip(), "body": body.value,
+                "link": url or None, "image_url": image.value or None}).execute(),
+                "Published.", show_network)
+
+        shell([header("Network control"),
+               button("Payments to approve", show_net_requests, icon=I.PAYMENTS),
+               button("Subscribers", show_net_members, False, I.PEOPLE),
+               button("Referrals and rewards", show_net_referrals, False, I.CARD_GIFTCARD),
+               button("Community chat", show_chat, False, I.FORUM),
+               card(kind, title, body, link, image_row, button("Publish", publish)),
+               *[post_card(p, True) for p in rows("joxicode_network_posts")]], 3)
+
+    def show_net_requests():
+        who = names()
+        done = {g["order_id"] for g in rows("joxicode_network_grants")}
+        pending = [o for o in rows("joxicode_orders", kind="network")
+                   if o["status"] in ("submitted", "paid") and str(o["id"]) not in done]
+        refs = {p.get("order_id"): p.get("reference") for p in rows("joxicode_payment_submissions")}
+        shell([header("Approve access", "Confirm the money is in your bank first."), *records(
+            pending, lambda o: card(
+                text(who.get(o["user_id"], "Member"), bold=True),
+                text(f"{money(o['price'])} | reference {refs.get(o['id'], '-')}", 13),
+                button("Payment confirmed: give 30 days", lambda o=o: rpc(
+                    "joxicode_approve_network", {"p_order": str(o["id"]), "p_reward": REWARD},
+                    "Access given.", show_net_requests))), "Nothing to approve.")], 3)
+
+    def show_net_members():
+        who = names()
+
+        def change(user, days):
+            rpc("joxicode_set_access", {"p_user": user, "p_days": days}, "Updated.", show_net_members)
+
+        shell([header("Subscribers"), *records(
+            rows("joxicode_network_members", "expires_at"), lambda m: card(
+                text(who.get(m["user_id"], "Member"), bold=True),
+                text(f"Expires {m['expires_at'][:10]}", 13),
+                button("Add 30 bonus days", lambda m=m: change(m["user_id"], 30), False),
+                button("Remove access", lambda m=m: change(m["user_id"], 0), False)),
+            "No subscribers yet.")], 3)
+
+    def show_net_referrals():
+        who = names()
+
+        def give(r, how):
+            rpc("joxicode_reward", {"p_user": r["user_id"], "p_how": how}, "Recorded.", show_net_referrals)
+
+        def item(r):
+            actions = [button("I have paid cash", lambda: give(r, "cash"), False),
+                       button("Give 30 bonus days", lambda: give(r, "days"), False)]
+            return card(
+                text(f"{who.get(r['referrer'], 'Member')} invited {who.get(r['user_id'], 'Member')}", bold=True),
+                text(f"{r['status']} {r.get('paid_as') or ''} | {money(r.get('reward') or 0)}", 13),
+                *(actions if r["status"] == "earned" else []))
+
+        shell([header("Referrals"), *records(rows("joxicode_referrals"), item, "No referrals yet.")], 3)
 
     # ---------- startup ----------
     async def start():
