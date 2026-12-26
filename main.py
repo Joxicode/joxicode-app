@@ -439,7 +439,8 @@ def main(page: ft.Page):
 
         invite = field("Referral code (optional)", I.CARD_GIFTCARD)
 
-        agree = ft.Checkbox(label="I agree to the Terms of Use and Privacy Policy")
+        agree = ft.Checkbox()
+        repeat = field("Confirm password", I.LOCK_OUTLINE, password=True)
 
         def read(name):
             page.show_dialog(ft.AlertDialog(
@@ -447,9 +448,17 @@ def main(page: ft.Page):
                 content=ft.Column([ft.Text(LEGAL[name])], scroll=ft.ScrollMode.AUTO, tight=True),
                 actions=[ft.TextButton("Close", on_click=lambda e: page.pop_dialog())]))
 
-        consent = [agree, ft.Row([
-            ft.TextButton("Read Terms of Use", on_click=lambda e: read("Terms of Use")),
-            ft.TextButton("Read Privacy Policy", on_click=lambda e: read("Privacy Policy"))], wrap=True)]
+        def link(label, name):
+            return ft.TextSpan(label, on_click=lambda e: read(name),
+                               style=ft.TextStyle(color=BLUE, weight=ft.FontWeight.BOLD,
+                                                  decoration=ft.TextDecoration.UNDERLINE))
+
+        # the text takes the remaining width, so it wraps instead of being cut off
+        consent = [ft.Row(
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            controls=[agree, ft.Text(expand=True, size=14, color=NAVY, spans=[
+                ft.TextSpan("I agree to the "), link("Terms of Use", "Terms of Use"),
+                ft.TextSpan(" and "), link("Privacy Policy", "Privacy Policy")])])]
 
         def submit():
             if not sb:
@@ -459,6 +468,8 @@ def main(page: ft.Page):
                 return toast("Fill in all the fields.", True)
             if signup and len(password.value) < 8:
                 return toast("Use at least 8 characters for your password.", True)
+            if signup and repeat.value != password.value:
+                return toast("The two passwords do not match.", True)
             if signup and not agree.value:
                 return toast("Tick the box to accept the Terms and Privacy Policy.", True)
             creds = {"email": email.value.strip(), "password": password.value}
@@ -505,7 +516,7 @@ def main(page: ft.Page):
             *([full, user, invite] if signup else []),
             email,
             password,
-            *(consent if signup else []),
+            *([repeat, *consent] if signup else []),
             button("Create account" if signup else "Login", submit),
             *([] if signup else [ft.TextButton("Forgot password? Contact us on WhatsApp", url=wa(
                 "Hello Joxicode, I forgot my password. My account email is: "))]),
