@@ -396,7 +396,7 @@ def main(page: ft.Page):
         places = {"show_home": 0, "show_admin": 0, "show_notifications": 0, "show_reminders": 0,
                   "show_admin_tickets": 1, "show_history": 2, "show_admin_payments": 2,
                   "show_payment": 2, "show_reward": 3, "show_admin_reward": 1,
-                  "show_finance": 3, "show_purchases": 0, "show_finance_section": 3,
+                  "show_finance": 3, "show_history_section": 2, "show_purchases": 0, "show_finance_section": 3,
                   "show_admin_history": 2, "show_records": 2, "add_entry": 3,
                   "show_account": 4, "show_legal": 4, "show_support": 4}
         tab = places.get(name, 1)
@@ -3265,19 +3265,93 @@ def main(page: ft.Page):
                 (I.WORK, "Project", "Request a website, app or system.", "show_projects"),
                 (I.GROUPS, "Network", "News, jobs, updates and community.", "show_network")]]])
 
+    HISTORY = {"varsity": ("Varsity", I.SCHOOL), "project": ("Project", I.WORK),
+               "certificates": ("Certificates", I.WORKSPACE_PREMIUM),
+               "network": ("Network", I.GROUPS), "reward": ("Reward", I.CARD_GIFTCARD),
+               "pending": ("Pending orders", I.SCHEDULE), "payments": ("Payments", I.PAYMENTS)}
+
+    def history_items(key):
+        if key == "certificates":
+            return [r for r in fetch("joxicode_progress", True) if r.get("finished")]
+        if key == "project":
+            return fetch("joxicode_project_requests", True)
+        if key == "reward":
+            return rows("joxicode_rewards", referrer=uid())
+        if key == "payments":
+            return fetch("joxicode_payment_submissions", True)
+        orders = fetch("joxicode_orders", True)
+        if key == "pending":
+            return [o for o in orders if o["status"] != "paid" and o["kind"] != "ebook"]
+        kinds = ("lesson", "offline") if key == "varsity" else ("network",)
+        return [o for o in orders if o["status"] == "paid" and o["kind"] in kinds]
+
+    def view_record(title, r):
+        body = "\n".join(f"{k.replace('_', ' ').title()}: {v}" for k, v in r.items()
+                         if v not in (None, "") and not k.endswith("id") and k != "referrer")
+        page.show_dialog(ft.AlertDialog(
+            title=ft.Text(title), content=ft.Column([ft.Text(body, selectable=True)],
+                                                    scroll=ft.ScrollMode.AUTO, tight=True),
+            actions=[ft.TextButton("Close", on_click=lambda e: page.pop_dialog())]))
+
     def show_history():
-        shell([header("History", "Your orders, payments and projects."), *records(
-            [o for o in fetch("joxicode_orders", True) if o["kind"] != "ebook"],
-            lambda o: card(text(o["title"], bold=True), text(
-                f"{money(o.get('price'))} | {o['status']} | {str(o.get('created_at'))[:10]}", 13, MUTED),
-                *([button("Complete payment", lambda o=o: show_payment(o), False)]
-                  if o["status"] == "unpaid" else [])), "No orders yet."),
-            header("Payments"), *records(
-                fetch("joxicode_payment_submissions", True),
-                lambda x: card(text(money(x.get("amount")), bold=True),
-                               text(f"{x.get('purpose')}: {x.get('status')}", 13, MUTED)), "No payments yet."),
-            header("Projects"), *records(
-                fetch("joxicode_project_requests", True), request_card, "No projects yet.")])
+        cards = []
+        for key, (title, icon) in HISTORY.items():
+            count = len(history_items(key))
+            cards.append(card(
+                ft.Row([ft.Icon(icon, color=BLUE, size=28), text(title, 18, bold=True)]),
+                text(f"{count} record{'' if count == 1 else 's'}", 13, MUTED),
+                button(f"Open {title}", lambda key=key: show_history_section(key), False)))
+        shell([header("History", "Choose a section."), *cards], 2)
+
+    def show_history_section(key):
+        title = HISTORY[key][0]
+
+        def cancel(o):
+            try:
+                done = sb.table("joxicode_orders").delete().eq("id", o["id"]).eq("status", "unpaid").execute()
+            except Exception as exc:
+                return toast(f"Could not cancel: {str(exc)[:90]}", True)
+            if not done.data:
+                return toast("Could not cancel. Please contact support.", True)
+            show_history_section(key)
+            toast("Order cancelled.")
+
+        def item(r):
+            actions = [button("View", lambda: view_record(title, r), False, I.VISIBILITY)]
+            if key == "certificates":
+                name, info = r["title"], "Course completed"
+                actions += [button("Get certificate", lambda: show_certificate(r["item_id"])),
+                            button("Review course", lambda: show_course(r["item_id"]), False)]
+            elif key == "project":
+                name, info = r.get("project_type"), str(r.get("status", "")).replace("_", " ")
+                if r.get("status") == "quoted":
+                    actions.append(button("Review quotation", lambda: show_accept(r)))
+                actions.append(button("Open project", show_projects, False))
+            elif key == "reward":
+                name, info = money(r["amount"]), f"{r.get('service')} | {r['status']}"
+                if r["status"] == "due":
+                    actions.append(link_button("Request payout", wa(
+                        f"Joxicode payout request: {money(r['amount'])} for {r.get('service')}"), I.PAYMENTS))
+            elif key == "payments":
+                name, info = money(r.get("amount")), f"{r.get('purpose')} | {r.get('status')}"
+                actions.append(link_button("Ask support", wa(
+                    f"Joxicode payment question. Reference: {r.get('reference')}"), I.CHAT))
+            else:
+                name, info = r["title"], f"{money(r.get('price'))} | {r['status']}"
+                if r["status"] == "unpaid":
+                    actions += [button("Complete payment", lambda: show_payment(r)),
+                                confirm("Cancel order", lambda: cancel(r))]
+                elif r["status"] != "paid":
+                    actions.append(button("Contact support", show_support, False))
+                elif key == "network":
+                    actions.append(button("Open Network", lambda: nav("show_network")))
+                elif r.get("item_id"):
+                    actions.append(button("Open course", lambda: show_learn(r["item_id"], r["title"])))
+            return card(text(name, bold=True),
+                        text(f"{info} | {str(r.get('created_at'))[:10]}", 13, MUTED),
+                        ft.Row(actions, wrap=True))
+
+        shell([header(title, "History"), *records(history_items(key), item, "Nothing here yet.")], 2)
 
     def reward_rows():
         try:
