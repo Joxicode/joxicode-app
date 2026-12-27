@@ -396,7 +396,7 @@ def main(page: ft.Page):
         places = {"show_home": 0, "show_admin": 0, "show_notifications": 0, "show_reminders": 0,
                   "show_admin_tickets": 1, "show_history": 2, "show_admin_payments": 2,
                   "show_payment": 2, "show_reward": 3, "show_admin_reward": 1,
-                  "show_finance": 3, "show_finance_section": 3,
+                  "show_finance": 3, "show_purchases": 0, "show_finance_section": 3,
                   "show_admin_history": 2, "show_records": 2, "add_entry": 3,
                   "show_account": 4, "show_legal": 4, "show_support": 4}
         tab = places.get(name, 1)
@@ -814,8 +814,31 @@ def main(page: ft.Page):
     def figure(label, value, color):
         return ft.Container(card(text(value, 19, color, True), text(label, 12, MUTED)), col=6)
 
+    def purchase_card(o):
+        done, kind = o["status"] == "paid", o["kind"]
+        if not done:
+            label, go = "View status", lambda: nav("show_history")
+        elif kind in ("lesson", "offline") and o.get("item_id"):
+            label, go = "Open course", lambda: show_learn(o["item_id"], o["title"])
+        elif kind == "network":
+            label, go = "Open Network", lambda: nav("show_network")
+        elif kind == "project":
+            label, go = "Open project", show_projects
+        else:
+            label, go = "View details", lambda: nav("show_history")
+        return card(
+            ft.Row([ft.Icon(I.CHECK_CIRCLE if done else I.SCHEDULE, color=GREEN if done else "#B7791F"),
+                    ft.Text(o["title"], expand=True, color=NAVY, weight=ft.FontWeight.BOLD)]),
+            text("Access confirmed" if done else "Awaiting verification", 12, GREEN if done else MUTED),
+            button(label, go, False))
+
+    def show_purchases():
+        mine = [o for o in fetch("joxicode_orders", True) if o["status"] != "unpaid" and o["kind"] != "ebook"]
+        shell([header("Learning and purchases", f"{len(mine)} items"),
+               *records(mine, purchase_card, "Nothing yet. Start with Varsity.")])
+
     def show_home():
-        mine = [o for o in fetch("joxicode_orders", True) if o["status"] != "unpaid"]
+        mine = [o for o in fetch("joxicode_orders", True) if o["status"] != "unpaid" and o["kind"] != "ebook"]
         active = sum(o["status"] == "paid" for o in mine)
         earned = rows("joxicode_rewards", referrer=uid())
         invited = rows("joxicode_referrals", referrer=uid())
@@ -824,25 +847,8 @@ def main(page: ft.Page):
         code, base = uid()[:8], env("APP_URL")
         invite = f"Join me on Joxicode: {base}/?ref={code}" if base else f"Join Joxicode and use my code {code}"
 
-        def purchase_card(o):
-            done = o["status"] == "paid"
-            can_open = done and o["kind"] in ("lesson", "offline", "ebook") and o.get("item_id")
-            return card(
-                ft.Row([ft.Icon(I.CHECK_CIRCLE if done else I.SCHEDULE,
-                                color=GREEN if done else "#B7791F"),
-                        ft.Text(o["title"], expand=True, color=NAVY, weight=ft.FontWeight.BOLD)]),
-                text("Access confirmed" if done else "Awaiting verification", 12,
-                     GREEN if done else MUTED),
-                *([button("Open", lambda: show_learn(o["item_id"], o["title"]), False)]
-                  if can_open else []))
-
         pending = reminder_cards()[:3]
         shell([
-            ft.Container(gradient=gradient(), border_radius=22, padding=20, content=column([
-                text("Dashboard", 13, CYAN),
-                text(f"Welcome, {state['profile'].get('full_name') or state['profile'].get('username')}",
-                     22, WHITE, True),
-                text("Learn. Build. Monetize.", 13, "#D9E8FA")])),
             section("Quick actions"),
             ft.ResponsiveRow(spacing=10, run_spacing=10, controls=[
                 tile(I.SCHOOL, "Varsity", lambda: nav("show_varsity")),
@@ -853,8 +859,8 @@ def main(page: ft.Page):
             *promo_cards(),
             *([section("Needs your attention"), *pending] if pending else []),
             section("Learning and purchases", f"{active} active | {len(mine) - active} awaiting"),
-            *records(mine[:4], purchase_card, "Nothing yet. Start with Varsity."),
-            *([button("View all history", lambda: nav("show_history"), False)] if len(mine) > 4 else []),
+            *records(mine[:3], purchase_card, "Nothing yet. Start with Varsity."),
+            *([button(f"See more ({len(mine)})", show_purchases, False, I.ARROW_FORWARD)] if len(mine) > 3 else []),
             section("Your rewards", "Earn cash when people you invite pay for a service."),
             ft.ResponsiveRow(spacing=10, run_spacing=10, controls=[
                 figure("Waiting to be paid", money(due), BLUE),
@@ -1524,7 +1530,7 @@ def main(page: ft.Page):
                 "Continue",
                 lambda o=o: show_payment(o),
             )
-            for o in fetch("joxicode_orders", True, "unpaid")
+            for o in fetch("joxicode_orders", True, "unpaid") if o["kind"] != "ebook"
         ]
 
     def reminder_cards():
@@ -2466,7 +2472,7 @@ def main(page: ft.Page):
 
     def add_entry(bucket):
         names = {
-            "venture": ["Lesson", "Ebook", "Project", "Offline deal", "Other"],
+            "venture": ["Lesson", "Project", "Network", "Offline deal", "Other"],
             "reserve": ["Savings", "Investment", "Dividend"],
             "expense": ["Business", "Personal", "Giveaway"],
         }
@@ -3261,7 +3267,7 @@ def main(page: ft.Page):
 
     def show_history():
         shell([header("History", "Your orders, payments and projects."), *records(
-            fetch("joxicode_orders", True),
+            [o for o in fetch("joxicode_orders", True) if o["kind"] != "ebook"],
             lambda o: card(text(o["title"], bold=True), text(
                 f"{money(o.get('price'))} | {o['status']} | {str(o.get('created_at'))[:10]}", 13, MUTED),
                 *([button("Complete payment", lambda o=o: show_payment(o), False)]
