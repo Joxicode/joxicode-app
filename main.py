@@ -798,48 +798,71 @@ def main(page: ft.Page):
             text(f"Status: {x.get('status')}", 13, BLUE),
         )
 
+    def section(title, subtitle=""):
+        return ft.Container(padding=ft.Padding.only(top=10), content=ft.Column(
+            [text(title, 19, bold=True), *([text(subtitle, 12, MUTED)] if subtitle else [])], spacing=2))
+
+    def tile(icon, label, go, col=4):
+        return ft.Container(
+            col=col, height=96, padding=8, bgcolor=WHITE, border_radius=18, ink=True,
+            border=ft.Border.all(1, "#E6ECF3"), on_click=lambda e: go(),
+            content=ft.Column(
+                alignment=ft.MainAxisAlignment.CENTER,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=8,
+                controls=[ft.Icon(icon, color=BLUE, size=30), text(label, 13, bold=True)]))
+
+    def figure(label, value, color):
+        return ft.Container(card(text(value, 19, color, True), text(label, 12, MUTED)), col=6)
+
     def show_home():
-        mine = fetch("joxicode_orders", True)
-        shell(
-            [
-                ft.Container(
-                    gradient=gradient(),
-                    border_radius=22,
-                    padding=18,
-                    content=column(
-                        [hero(240), text("Pick up where you left off", 19, WHITE, True)]
-                    ),
-                ),
-                *promo_cards(),
-                *reminder_cards()[:3],
-                header("My learning and purchases"),
-                *records(
-                    [o for o in mine if o["status"] != "unpaid"],
-                    lambda o: card(
-                        text(o["title"], bold=True),
-                        text(
-                            "Access confirmed"
-                            if o["status"] == "paid"
-                            else "Awaiting verification",
-                            13,
-                            BLUE,
-                        ),
-                        *(
-                            [
-                                button(
-                                    "Open",
-                                    lambda o=o: show_learn(o["item_id"], o["title"]),
-                                    False,
-                                )
-                            ]
-                            if o["kind"] in ("lesson", "ebook") and o.get("item_id")
-                            else []
-                        ),
-                    ),
-                    "Choose a course or project to get started.",
-                ),
-            ]
-        )
+        mine = [o for o in fetch("joxicode_orders", True) if o["status"] != "unpaid"]
+        active = sum(o["status"] == "paid" for o in mine)
+        earned = rows("joxicode_rewards", referrer=uid())
+        invited = rows("joxicode_referrals", referrer=uid())
+        due = sum(float(r["amount"]) for r in earned if r["status"] == "due")
+        paid = sum(float(r["amount"]) for r in earned if r["status"] == "paid")
+        code, base = uid()[:8], env("APP_URL")
+        invite = f"Join me on Joxicode: {base}/?ref={code}" if base else f"Join Joxicode and use my code {code}"
+
+        def purchase_card(o):
+            done = o["status"] == "paid"
+            can_open = done and o["kind"] in ("lesson", "offline", "ebook") and o.get("item_id")
+            return card(
+                ft.Row([ft.Icon(I.CHECK_CIRCLE if done else I.SCHEDULE,
+                                color=GREEN if done else "#B7791F"),
+                        ft.Text(o["title"], expand=True, color=NAVY, weight=ft.FontWeight.BOLD)]),
+                text("Access confirmed" if done else "Awaiting verification", 12,
+                     GREEN if done else MUTED),
+                *([button("Open", lambda: show_learn(o["item_id"], o["title"]), False)]
+                  if can_open else []))
+
+        pending = reminder_cards()[:3]
+        shell([
+            ft.Container(gradient=gradient(), border_radius=22, padding=20, content=column([
+                text("Dashboard", 13, CYAN),
+                text(f"Welcome, {state['profile'].get('full_name') or state['profile'].get('username')}",
+                     22, WHITE, True),
+                text("Learn. Build. Monetize.", 13, "#D9E8FA")])),
+            section("Quick actions"),
+            ft.ResponsiveRow(spacing=10, run_spacing=10, controls=[
+                tile(I.SCHOOL, "Varsity", lambda: nav("show_varsity")),
+                tile(I.WORK, "Project", show_projects),
+                tile(I.GROUPS, "Network", lambda: nav("show_network")),
+                tile(I.CARD_GIFTCARD, "Reward", lambda: nav("show_reward"), 6),
+                tile(I.SUPPORT_AGENT, "Support", show_support, 6)]),
+            *promo_cards(),
+            *([section("Needs your attention"), *pending] if pending else []),
+            section("Learning and purchases", f"{active} active | {len(mine) - active} awaiting"),
+            *records(mine[:4], purchase_card, "Nothing yet. Start with Varsity."),
+            *([button("View all history", lambda: nav("show_history"), False)] if len(mine) > 4 else []),
+            section("Your rewards", "Earn cash when people you invite pay for a service."),
+            ft.ResponsiveRow(spacing=10, run_spacing=10, controls=[
+                figure("Waiting to be paid", money(due), BLUE),
+                figure("Paid to you", money(paid), GREEN),
+                figure("People invited", len(invited), NAVY),
+                figure("Your code", code, NAVY)]),
+            link_button("Invite on WhatsApp", "https://wa.me/?text=" + urllib.parse.quote(invite), I.SHARE),
+        ])
 
     def show_catalog(table):
         lessons = table == "joxicode_lessons"
