@@ -35,6 +35,73 @@ def env(key, default=""):
     return os.getenv(key, default).strip()
 
 
+NET_CACHE = {}  # shared job list, refreshed every 6 hours
+
+
+def ai_ask(prompt):
+    """One call to OpenRouter's free models."""
+    import httpx
+
+    r = httpx.post("https://openrouter.ai/api/v1/chat/completions", timeout=90,
+                   headers={"Authorization": f"Bearer {env('OPENROUTER_API_KEY')}"},
+                   json={"model": "openrouter/free", "messages": [{"role": "user", "content": prompt}]})
+    r.raise_for_status()
+    return (r.json()["choices"][0]["message"].get("content") or "").strip()
+
+
+def keywords(query):
+    try:
+        found = ai_ask("Give 1 to 3 plain English search keywords for this request. "
+                       f"Reply with the keywords only, no punctuation: {query}")
+        return found if 0 < len(found) <= 60 else query
+    except Exception as exc:
+        print("AI keywords:", exc)
+        return query
+
+
+def search_jobs(query):
+    """Remote jobs from Remotive. Each result links back to Remotive."""
+    import time
+
+    import httpx
+
+    if time.time() - NET_CACHE.get("time", 0) > 21600:
+        r = httpx.get("https://remotive.com/api/remote-jobs", timeout=60, follow_redirects=True)
+        r.raise_for_status()
+        NET_CACHE.update(time=time.time(), jobs=r.json()["jobs"])
+    words = keywords(query).lower().split()
+
+    def score(j):
+        blob = f"{j.get('title')} {j.get('category')} {' '.join(j.get('tags') or [])}".lower()
+        return sum(w in blob for w in words)
+
+    best = sorted((j for j in NET_CACHE["jobs"] if score(j)), key=score, reverse=True)[:8]
+    return [(j.get("title"), f"{j.get('company_name')} | {j.get('candidate_required_location')} | via Remotive",
+             j.get("url")) for j in best]
+
+
+def search_news(query):
+    """Recent world news from the free GDELT project."""
+    import httpx
+
+    r = httpx.get("https://api.gdeltproject.org/api/v2/doc/doc", timeout=45, params={
+        "query": f"{keywords(query)} sourcelang:english", "mode": "artlist", "format": "json",
+        "maxrecords": 8, "sort": "datedesc", "timespan": "7d"})
+    r.raise_for_status()
+    return [(a.get("title"), f"{a.get('domain')} | {a.get('seendate', '')[:8]}", a.get("url"))
+            for a in r.json().get("articles", [])]
+
+
+def search_communities(query):
+    """AI suggestions. Links are web searches, so no invented addresses are shown."""
+    reply = ai_ask("List up to 8 real, well known online or worldwide communities for: "
+                   f"{query}. Only JSON: [{{\"name\":\"\",\"about\":\"\",\"platform\":\"\"}}]")
+    items = json.loads(reply[reply.index("["): reply.rindex("]") + 1])
+    return [(c["name"], f"{c.get('platform', '')} | {c.get('about', '')}",
+             "https://www.google.com/search?q=" + urllib.parse.quote(f"{c['name']} {c.get('platform', '')} join"))
+            for c in items[:8]]
+
+
 def money(value):
     try:
         return f"₦{float(value):,.2f}"
@@ -3177,6 +3244,7 @@ def main(page: ft.Page):
         friend = field("Friend's referral code (before your first approval)")
         mine = rows("joxicode_referrals", referrer=uid())
         content = ([header("Network", f"Active until {end:%d %B %Y}"),
+                    button("AI search", show_network_ai, icon=I.AUTO_AWESOME),
                     button("Community chat", show_chat, False, I.FORUM),
                     *records(rows("joxicode_network_posts"), post_card, "No posts yet."),
                     button("Renew 30 days", subscribe, False)] if end else
@@ -3204,7 +3272,8 @@ def main(page: ft.Page):
         shell([header("Network control"),
                button("Payments to approve", show_net_requests, icon=I.PAYMENTS),
                button("Subscribers", show_net_members, False, I.PEOPLE),
-               button("Community chat", show_chat, False, I.FORUM),
+               button("AI search", show_network_ai, icon=I.AUTO_AWESOME),
+                    button("Community chat", show_chat, False, I.FORUM),
                card(kind, title, body, link, image_row, button("Publish", publish)),
                *[post_card(p, True) for p in rows("joxicode_network_posts")]], 3)
 
@@ -3255,6 +3324,45 @@ def main(page: ft.Page):
     # ---------- services, history, reward, legal ----------
     def wa(message):
         return "https://wa.me/2349060822880?text=" + urllib.parse.quote(message)
+
+    def show_network_ai():
+        query = field("What are you looking for? e.g. junior data analyst", I.SEARCH)
+        results = column([])
+
+        def show(controls):
+            results.controls = controls
+            results.update()
+
+        def run_search(search):
+            words = (query.value or "").strip()[:200]
+            if len(words) < 3:
+                return toast("Type what you want to find.", True)
+            if not env("OPENROUTER_API_KEY"):
+                return toast("AI search is not set up yet.", True)
+
+            async def go():
+                try:
+                    sb.rpc("joxicode_ai_use").execute()  # subscription and daily limit
+                except Exception as exc:
+                    return show([card(text(getattr(exc, "message", None) or str(exc)[:120], color=RED))])
+                try:
+                    found = await asyncio.to_thread(search, words)
+                except Exception as exc:
+                    print("AI search:", exc)
+                    return show([card(text("Search is busy. Wait a moment and try again.", color=RED))])
+                show([card(text(name, bold=True), text(info, 12, MUTED),
+                           *([link_button("Open", url, I.OPEN_IN_NEW)] if url else []))
+                      for name, info, url in found] or [card(text("No results. Try other words.", color=MUTED))])
+
+            show([ft.ProgressBar(color=BLUE), text("AI is searching...", 13, MUTED)])
+            page.run_task(go)
+
+        shell([header("AI search", "Remote jobs, communities and news."), query,
+               ft.Row([button("Jobs", lambda: run_search(search_jobs), icon=I.WORK),
+                       button("Communities", lambda: run_search(search_communities), icon=I.GROUPS),
+                       button("News", lambda: run_search(search_news), icon=I.NEWSPAPER)], wrap=True),
+               text("Check every result yourself. Never pay anyone to get a job.", 12, MUTED),
+               results], 1)
 
     def show_services():
         shell([header("Services", "Choose what you need."), *[
@@ -3407,7 +3515,7 @@ def main(page: ft.Page):
             "No rewards yet.")])
 
     LEGAL = {
-        "Privacy Policy": "We collect your name, username, email, orders, payment references, project details, "
+        "Privacy Policy": "AI search words are sent to OpenRouter and its model providers, which may log them, and to news sources. Do not type private details. We collect your name, username, email, orders, payment references, project details, "
             "messages and referral records to run your account and services. Our hosting and database "
             "providers process this data for us. We do not sell it. Never send your PIN, password or OTP. "
             "You may ask to see, correct or delete your data through Help and support, subject to records "
