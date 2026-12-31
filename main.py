@@ -3693,7 +3693,7 @@ def main(page: ft.Page):
             toast("Code saved.")
 
         invite = f"Join Joxicode {env('APP_URL')} and use my code {code} when you sign up."
-        shell([header("Reward", "Earn cash when people you invite pay for any service."),
+        shell([header("Reward", "Earn 10% on Network, Varsity and project review; 5% on project work (max N20,000)."),
                card(text("To be paid", 13, MUTED), text(money(due), 28, BLUE, True),
                     text(f"Already paid: {money(paid)}", 13, MUTED),
                     *([link_button("Request payout on WhatsApp", wa(
@@ -3737,7 +3737,8 @@ def main(page: ft.Page):
         "Payments and Refunds": "Pay only to the account shown in the app. Access starts after we confirm "
             "payment. If you paid twice, paid the wrong amount or did not receive the service, contact "
             "support within 7 days for review and any refund due.",
-        "Referral Terms": "You earn a cash bonus, currently 10%, on verified payments by a new customer who "
+        "Referral Terms": "You earn a cash bonus on verified payments by a new customer: 10% on Network, "
+            "Varsity and project review fees, and 5% on project payments up to N20,000 each, when they "
             "used your code. No bonus for referring yourself, unverified or refunded payments, or fraud. "
             "Request payout on WhatsApp. We may change the rate for future payments.",
         "About Joxicode": "Joxicode Technologies. Learn. Build. Monetize. Contact us on WhatsApp 09060822880.",
