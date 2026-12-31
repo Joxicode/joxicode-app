@@ -102,6 +102,86 @@ def search_communities(query):
             for c in items[:8]]
 
 
+PROVIDERS = {  # links are built here, so the AI cannot invent addresses
+    "youtube": "https://www.youtube.com/results?search_query=",
+    "coursera": "https://www.coursera.org/search?query=",
+    "edx": "https://www.edx.org/search?q=",
+    "microsoft learn": "https://learn.microsoft.com/en-us/search/?terms=",
+    "freecodecamp": "https://www.freecodecamp.org/news/search/?query=",
+    "class central": "https://www.classcentral.com/search?q=",
+}
+
+
+def course_link(provider, title):
+    base = PROVIDERS.get(str(provider).lower().strip())
+    if base:
+        return base + urllib.parse.quote(str(title))
+    return "https://www.google.com/search?q=" + urllib.parse.quote(f"{title} {provider}")
+
+
+def learning_plan(topic, level):
+    reply = ai_ask(
+        f"Make a learning plan for a {level} who wants to learn: {topic}. Only JSON with keys "
+        '"roadmap" (5 to 7 objects: step, goal, practice), "courses" (up to 6 free courses: title, provider) '
+        'and "certificates" (up to 4: title, provider, cost as Free, Paid or Check). '
+        f"Providers must be from: {', '.join(PROVIDERS)}, or the official certifying body. No links.")
+    return json.loads(reply[reply.index("{"): reply.rindex("}") + 1])
+
+
+def clean_text(value):
+    return " ".join(str(value or "").replace("|", "/").split())
+
+
+def build_course(topic):
+    """Return the id of a course on this topic, asking the AI to write it if it is new."""
+    key = env("SUPABASE_SERVICE_ROLE_KEY")  # stays on the server
+    if not key:
+        raise ValueError("Course creation is not set up yet.")
+    db = create_client(env("SUPABASE_URL"), key)
+
+    def existing(name):
+        name = name.replace("%", "").replace("_", " ").strip()
+        found = db.table("joxicode_lessons").select("id").ilike("title", name).limit(1).execute().data
+        return str(found[0]["id"]) if found else None
+
+    if old := existing(topic):
+        return old
+    reply = ai_ask(
+        f"A learner wants a course on: {topic}. If it is not a safe, legal tech or digital skill, reply "
+        '{"valid": false}. Otherwise reply with only JSON: {"valid": true, "title": "short course title", '
+        '"description": "2 sentences", "overview": "detailed lesson: what it is, tools, core steps", '
+        '"project": "a practical project with numbered steps", "monetization": "realistic ways to earn '
+        'with the skill, no income promises", "quiz": [{"q": "", "right": "", "wrong": ["", "", ""]}]} '
+        "with 8 quiz questions on the lessons. Plain text, no markdown.")
+    plan = json.loads(reply[reply.index("{"): reply.rindex("}") + 1])
+    if not plan.get("valid"):
+        raise ValueError("Please enter a tech or digital skill, for example Graphic design.")
+    title = clean_text(plan.get("title"))[:80]
+    if old := existing(title):
+        return old
+    quiz = "\n".join(
+        " | ".join(clean_text(v) for v in [q["q"], q["right"], *q["wrong"]]) for q in plan["quiz"])
+    parts = [("Overview", plan["overview"]), ("Project", plan["project"]),
+             ("Monetization", plan["monetization"]), ("Assessment", quiz)]
+    if not title or len(plan["quiz"]) < 5 or not all(str(body).strip() for _, body in parts):
+        raise RuntimeError("incomplete course")
+    admin = db.table("joxicode_profiles").select("id").eq("role", "admin").limit(1).execute().data
+    course = db.table("joxicode_lessons").insert({
+        "title": title, "description": clean_text(plan.get("description")), "category": "AI course",
+        "level": "All levels", "price": parse_amount(env("VARSITY_PRICE")) or 15000,
+        "offline_price": parse_amount(env("VARSITY_LIVE_PRICE")) or 35000,
+        "content": "\n".join(name for name, _ in parts), "is_published": True,
+        "created_by": admin[0]["id"] if admin else None}).execute().data[0]
+    try:
+        db.table("joxicode_sessions").insert([
+            {"item_id": str(course["id"]), "position": n, "title": name, "body": str(body)}
+            for n, (name, body) in enumerate(parts, 1)]).execute()
+    except Exception:
+        db.table("joxicode_lessons").delete().eq("id", course["id"]).execute()
+        raise
+    return str(course["id"])
+
+
 def money(value):
     try:
         return f"₦{float(value):,.2f}"
@@ -2880,7 +2960,7 @@ def main(page: ft.Page):
         )
 
     # ---------- varsity ----------
-    SESSIONS = ["Introduction", "Getting Started", "Project Exercises", "Assessment", "Certificate"]
+    SESSIONS = ["Overview", "Project", "Monetization", "Assessment", "Certificate"]
 
     def course_data(key):
         course = sb.table("joxicode_lessons").select("*").eq("id", key).execute().data
@@ -2896,14 +2976,54 @@ def main(page: ft.Page):
              "finished": finished}, on_conflict="user_id,item_id").execute()
 
     def show_varsity():
-        rows = [header("Varsity", "Learn, practise and earn your certificate.")]
-        for x in fetch("joxicode_lessons"):
-            art = (ft.Image(src=x["cover_url"], height=160, fit=ft.BoxFit.COVER, border_radius=14)
-                   if x.get("cover_url") else hero(280))
-            rows.append(card(art, text(x["title"], 18, bold=True),
-                             text(x.get("description") or "", 13, MUTED),
-                             button("View course", lambda x=x: show_course(str(x["id"])), icon=I.SCHOOL)))
-        shell(rows, 1)
+        status = column([])
+        busy = []
+
+        def show(controls):
+            status.controls = controls
+            status.update()
+
+        def search(e=None):
+            topic = " ".join((query.value or "").split())[:80]
+            if len(topic) < 2:
+                return toast("Type the course you want to learn.", True)
+            if busy:
+                return
+            day = (uid(), datetime.now().date())
+            if NET_CACHE.get(day, 0) >= 5:
+                return toast("Daily course search limit reached. Try again tomorrow.", True)
+            NET_CACHE[day] = NET_CACHE.get(day, 0) + 1
+            busy.append(True)
+            here = page.navigation_bar
+
+            async def go():
+                try:
+                    key = await asyncio.to_thread(build_course, topic)
+                    if page.navigation_bar is here:  # the user is still on this screen
+                        show_course(key)
+                except Exception as exc:
+                    print("Course search:", exc)
+                    message = str(exc) if isinstance(exc, ValueError) and not isinstance(
+                        exc, json.JSONDecodeError) else "Could not prepare the course. Please try again."
+                    show([card(text(message, color=RED))])
+                finally:
+                    busy.clear()
+
+            show([ft.ProgressBar(color=BLUE), text("Preparing your course...", 13, MUTED)])
+            page.run_task(go)
+
+        query = field("Search any tech or digital course", I.SEARCH)
+        query.on_submit = search
+        orders = [o for o in fetch("joxicode_orders", True)
+                  if o["kind"] in ("lesson", "offline") and o.get("item_id")]
+        mine = list({str(o["item_id"]): o for o in orders}.values())
+        shell([header("Varsity", "What do you want to learn? Type it and press Enter."),
+               query, button("Search course", search, icon=I.SEARCH), status,
+               button("Free courses with AI (subscribers)", show_learn_ai, False, I.AUTO_AWESOME),
+               *([header("My courses")] if mine else []),
+               *[card(text(o["title"], bold=True),
+                      button("Open course", lambda o=o: show_course(str(o["item_id"])), False))
+                 for o in mine]], 1)
 
     def show_course(key):
         x, parts, done, paid = course_data(key)
@@ -2920,11 +3040,11 @@ def main(page: ft.Page):
             icon = I.LOCK if not access else I.CHECK_CIRCLE if done and n >= 4 else None
             rows.append(button(f"Session {n}: {name}", action, False, icon))
         if not access:
-            rows.append(button(f"Unlock full course {money(price)}",
+            rows.append(button(f"Get started - {money(price)}",
                                lambda: purchase("lesson", title, price, key)))
         off, live = x.get("offline_price"), f"Live class: {title}"
         if off and live not in paid:
-            rows.append(button(f"Subscribe to live class {money(off)}",
+            rows.append(button(f"Join live class - {money(off)}",
                                lambda: purchase("offline", live, off, key), False))
         elif off:
             rows.append(card(text("Your live class", bold=True),
@@ -3364,6 +3484,55 @@ def main(page: ft.Page):
                text("Check every result yourself. Never pay anyone to get a job.", 12, MUTED),
                results], 1)
 
+    def show_learn_ai():
+        topic = field("What do you want to learn?", I.SEARCH)
+        level = dropdown("Your level", ["Beginner", "Intermediate", "Advanced"])
+        level.value = "Beginner"
+        results = column([])
+
+        def show(controls):
+            results.controls = controls
+            results.update()
+
+        def found(plan):
+            def offer(c, extra=""):
+                return card(text(c.get("title"), bold=True),
+                            text(f"{c.get('provider')} {extra}", 12, MUTED),
+                            link_button("Find it", course_link(c.get("provider"), c.get("title")), I.OPEN_IN_NEW))
+
+            return [header("Your roadmap"),
+                    *[card(text(f"{n}. {r.get('step')}", 16, bold=True), text(r.get("goal"), 13),
+                           text(f"Practice: {r.get('practice')}", 13, BLUE))
+                      for n, r in enumerate(plan.get("roadmap", []), 1)],
+                    header("Free courses to try"), *[offer(c) for c in plan.get("courses", [])],
+                    header("Certification options", "Confirm price and availability on the provider's site."),
+                    *[offer(c, f"| {c.get('cost', 'Check')}") for c in plan.get("certificates", [])]]
+
+        def search():
+            words = (topic.value or "").strip()[:200]
+            if len(words) < 3:
+                return toast("Type what you want to learn.", True)
+            if not env("OPENROUTER_API_KEY"):
+                return toast("AI search is not set up yet.", True)
+
+            async def go():
+                try:
+                    sb.rpc("joxicode_ai_use").execute()  # subscription and daily limit
+                except Exception as exc:
+                    return show([card(text(getattr(exc, "message", None) or str(exc)[:120], color=RED),
+                                      button("Subscribe", lambda: nav("show_network"), icon=I.STAR))])
+                try:
+                    show(found(await asyncio.to_thread(learning_plan, words, level.value)))
+                except Exception as exc:
+                    print("AI learning:", exc)
+                    show([card(text("The AI is busy. Please try again.", color=RED))])
+
+            show([ft.ProgressBar(color=BLUE), text("Building your plan...", 13, MUTED)])
+            page.run_task(go)
+
+        shell([header("AI course finder", "Subscribers get a roadmap, free courses and certificate options."),
+               topic, level, button("Build my plan", search, icon=I.AUTO_AWESOME), results], 1)
+
     def show_services():
         shell([header("Services", "Choose what you need."), *[
             card(ft.Icon(icon, color=BLUE, size=32), text(name, 19, bold=True), text(about, 13, MUTED),
@@ -3536,6 +3705,35 @@ def main(page: ft.Page):
     def show_legal(name):
         shell([header(name), card(text(LEGAL[name], 14)), button("Close", go_back, False, I.CLOSE)])
 
+    async def install_reminder():
+        """Remind signed-in users to add Joxicode to their phone, at most every 30 minutes."""
+        import time
+
+        async def never(e):
+            await prefs.set("joxi_no_install", "yes")
+            page.pop_dialog()
+
+        while True:
+            await asyncio.sleep(60)
+            try:
+                if not state["user"] or state["admin"]:
+                    continue
+                if await prefs.get("joxi_no_install"):
+                    return
+                if time.time() - float(await prefs.get("joxi_install_shown") or 0) < 1800:
+                    continue
+                await prefs.set("joxi_install_shown", str(time.time()))
+                page.show_dialog(ft.AlertDialog(
+                    title=ft.Text("Get Joxicode on your phone"),
+                    content=ft.Text("Android (Chrome): open the menu, then tap Install app or "
+                                    "Add to Home screen.\n\niPhone (Safari): tap Share, then "
+                                    "Add to Home Screen."),
+                    actions=[ft.TextButton("Don't show again", on_click=never),
+                             ft.TextButton("Later", on_click=lambda e: page.pop_dialog())]))
+            except Exception as exc:
+                print("Install reminder stopped:", exc)
+                return
+
     # ---------- startup ----------
     async def start():
         brand_screen(
@@ -3552,6 +3750,7 @@ def main(page: ft.Page):
     screens.update({k: v for k, v in locals().items() if inspect.isfunction(v)})
 
     page.run_task(start)
+    page.run_task(install_reminder)
 
 
 if __name__ == "__main__":
