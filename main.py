@@ -128,60 +128,6 @@ def learning_plan(topic, level):
     return json.loads(reply[reply.index("{"): reply.rindex("}") + 1])
 
 
-def clean_text(value):
-    return " ".join(str(value or "").replace("|", "/").split())
-
-
-def build_course(topic):
-    """Return the id of a course on this topic, asking the AI to write it if it is new."""
-    key = env("SUPABASE_SERVICE_ROLE_KEY")  # stays on the server
-    if not key:
-        raise ValueError("Course creation is not set up yet.")
-    db = create_client(env("SUPABASE_URL"), key)
-
-    def existing(name):
-        name = name.replace("%", "").replace("_", " ").strip()
-        found = db.table("joxicode_lessons").select("id").ilike("title", name).limit(1).execute().data
-        return str(found[0]["id"]) if found else None
-
-    if old := existing(topic):
-        return old
-    reply = ai_ask(
-        f"A learner wants a course on: {topic}. If it is not a safe, legal tech or digital skill, reply "
-        '{"valid": false}. Otherwise reply with only JSON: {"valid": true, "title": "short course title", '
-        '"description": "2 sentences", "overview": "detailed lesson: what it is, tools, core steps", '
-        '"project": "a practical project with numbered steps", "monetization": "realistic ways to earn '
-        'with the skill, no income promises", "quiz": [{"q": "", "right": "", "wrong": ["", "", ""]}]} '
-        "with 8 quiz questions on the lessons. Plain text, no markdown.")
-    plan = json.loads(reply[reply.index("{"): reply.rindex("}") + 1])
-    if not plan.get("valid"):
-        raise ValueError("Please enter a tech or digital skill, for example Graphic design.")
-    title = clean_text(plan.get("title"))[:80]
-    if old := existing(title):
-        return old
-    quiz = "\n".join(
-        " | ".join(clean_text(v) for v in [q["q"], q["right"], *q["wrong"]]) for q in plan["quiz"])
-    parts = [("Overview", plan["overview"]), ("Project", plan["project"]),
-             ("Monetization", plan["monetization"]), ("Assessment", quiz)]
-    if not title or len(plan["quiz"]) < 5 or not all(str(body).strip() for _, body in parts):
-        raise RuntimeError("incomplete course")
-    admin = db.table("joxicode_profiles").select("id").eq("role", "admin").limit(1).execute().data
-    course = db.table("joxicode_lessons").insert({
-        "title": title, "description": clean_text(plan.get("description")), "category": "AI course",
-        "level": "All levels", "price": parse_amount(env("VARSITY_PRICE")) or 15000,
-        "offline_price": parse_amount(env("VARSITY_LIVE_PRICE")) or 35000,
-        "content": "\n".join(name for name, _ in parts), "is_published": True,
-        "created_by": admin[0]["id"] if admin else None}).execute().data[0]
-    try:
-        db.table("joxicode_sessions").insert([
-            {"item_id": str(course["id"]), "position": n, "title": name, "body": str(body)}
-            for n, (name, body) in enumerate(parts, 1)]).execute()
-    except Exception:
-        db.table("joxicode_lessons").delete().eq("id", course["id"]).execute()
-        raise
-    return str(course["id"])
-
-
 def money(value):
     try:
         return f"₦{float(value):,.2f}"
@@ -967,6 +913,8 @@ def main(page: ft.Page):
             label, go = "View status", lambda: nav("show_history")
         elif kind in ("lesson", "offline") and o.get("item_id"):
             label, go = "Open course", lambda: show_learn(o["item_id"], o["title"])
+        elif kind == "varsity":
+            label, go = "Open Varsity", lambda: nav("show_varsity")
         elif kind == "network":
             label, go = "Open Network", lambda: nav("show_network")
         elif kind == "project":
@@ -2975,56 +2923,6 @@ def main(page: ft.Page):
             {"user_id": uid(), "item_id": key, "title": title, "position": position,
              "finished": finished}, on_conflict="user_id,item_id").execute()
 
-    def show_varsity():
-        status = column([])
-        busy = []
-
-        def show(controls):
-            status.controls = controls
-            status.update()
-
-        def search(e=None):
-            topic = " ".join((query.value or "").split())[:80]
-            if len(topic) < 2:
-                return toast("Type the course you want to learn.", True)
-            if busy:
-                return
-            day = (uid(), datetime.now().date())
-            if NET_CACHE.get(day, 0) >= 5:
-                return toast("Daily course search limit reached. Try again tomorrow.", True)
-            NET_CACHE[day] = NET_CACHE.get(day, 0) + 1
-            busy.append(True)
-            here = page.navigation_bar
-
-            async def go():
-                try:
-                    key = await asyncio.to_thread(build_course, topic)
-                    if page.navigation_bar is here:  # the user is still on this screen
-                        show_course(key)
-                except Exception as exc:
-                    print("Course search:", exc)
-                    message = str(exc) if isinstance(exc, ValueError) and not isinstance(
-                        exc, json.JSONDecodeError) else "Could not prepare the course. Please try again."
-                    show([card(text(message, color=RED))])
-                finally:
-                    busy.clear()
-
-            show([ft.ProgressBar(color=BLUE), text("Preparing your course...", 13, MUTED)])
-            page.run_task(go)
-
-        query = field("Search any tech or digital course", I.SEARCH)
-        query.on_submit = search
-        orders = [o for o in fetch("joxicode_orders", True)
-                  if o["kind"] in ("lesson", "offline") and o.get("item_id")]
-        mine = list({str(o["item_id"]): o for o in orders}.values())
-        shell([header("Varsity", "What do you want to learn? Type it and press Enter."),
-               query, button("Search course", search, icon=I.SEARCH), status,
-               button("Free courses with AI (subscribers)", show_learn_ai, False, I.AUTO_AWESOME),
-               *([header("My courses")] if mine else []),
-               *[card(text(o["title"], bold=True),
-                      button("Open course", lambda o=o: show_course(str(o["item_id"])), False))
-                 for o in mine]], 1)
-
     def show_course(key):
         x, parts, done, paid = course_data(key)
         if not x:
@@ -3484,7 +3382,33 @@ def main(page: ft.Page):
                text("Check every result yourself. Never pay anyone to get a job.", 12, MUTED),
                results], 1)
 
-    def show_learn_ai():
+    def show_varsity():
+        fee = parse_amount(env("VARSITY_FEE")) or 3000
+        end = rows("joxicode_varsity_members", "expires_at", user_id=uid())
+        active = state["admin"] or bool(end and datetime.fromisoformat(
+            end[0]["expires_at"].replace("Z", "+00:00")) > datetime.now(timezone.utc))
+
+        def subscribe():
+            try:
+                mine = rows("joxicode_orders", user_id=uid(), kind="varsity")
+                if any(o["status"] == "submitted" for o in mine):
+                    return toast("Your payment is waiting for approval.")
+                order = next((o for o in mine if o["status"] == "unpaid"), None)
+                if not order:
+                    order = sb.table("joxicode_orders").insert({
+                        "user_id": uid(), "kind": "varsity", "price": fee,
+                        "title": f"Varsity 30 days #{len(mine) + 1}"}).execute().data[0]
+                show_payment(order)
+            except Exception as exc:
+                toast(f"Could not start: {str(exc)[:100]}", True)
+
+        if not active:
+            return shell([header("Varsity", "Learn any tech or digital skill with AI."),
+                          card(text(f"{money(fee)} for 30 days", 22, bold=True),
+                               text("A roadmap for your level, free courses and certification options."),
+                               button("Subscribe", subscribe, icon=I.STAR),
+                               text("Access opens after we confirm your payment.", 12, MUTED))], 1)
+
         topic = field("What do you want to learn?", I.SEARCH)
         level = dropdown("Your level", ["Beginner", "Intermediate", "Advanced"])
         level.value = "Beginner"
@@ -3517,10 +3441,9 @@ def main(page: ft.Page):
 
             async def go():
                 try:
-                    sb.rpc("joxicode_ai_use").execute()  # subscription and daily limit
+                    sb.rpc("joxicode_varsity_use").execute()  # subscription and daily limit
                 except Exception as exc:
-                    return show([card(text(getattr(exc, "message", None) or str(exc)[:120], color=RED),
-                                      button("Subscribe", lambda: nav("show_network"), icon=I.STAR))])
+                    return show([card(text(getattr(exc, "message", None) or str(exc)[:120], color=RED))])
                 try:
                     show(found(await asyncio.to_thread(learning_plan, words, level.value)))
                 except Exception as exc:
@@ -3530,15 +3453,16 @@ def main(page: ft.Page):
             show([ft.ProgressBar(color=BLUE), text("Building your plan...", 13, MUTED)])
             page.run_task(go)
 
-        shell([header("AI course finder", "Subscribers get a roadmap, free courses and certificate options."),
-               topic, level, button("Build my plan", search, icon=I.AUTO_AWESOME), results], 1)
+        topic.on_submit = lambda e: search()
+        shell([header("Varsity", "Choose your level, type what you want to learn and press Enter."),
+               level, topic, button("Build my plan", search, icon=I.AUTO_AWESOME), results], 1)
 
     def show_services():
         shell([header("Services", "Choose what you need."), *[
             card(ft.Icon(icon, color=BLUE, size=32), text(name, 19, bold=True), text(about, 13, MUTED),
                  button(f"Open {name}", lambda target=target: nav(target)))
             for icon, name, about, target in [
-                (I.SCHOOL, "Varsity", "Courses, live classes and certificates.", "show_varsity"),
+                (I.SCHOOL, "Varsity", "AI roadmaps, free courses and certification options.", "show_varsity"),
                 (I.WORK, "Project", "Request a website, app or system.", "show_projects"),
                 (I.GROUPS, "Network", "News, jobs, updates and community.", "show_network")]]])
 
@@ -3559,7 +3483,7 @@ def main(page: ft.Page):
         orders = fetch("joxicode_orders", True)
         if key == "pending":
             return [o for o in orders if o["status"] != "paid" and o["kind"] != "ebook"]
-        kinds = ("lesson", "offline") if key == "varsity" else ("network",)
+        kinds = ("varsity", "lesson", "offline") if key == "varsity" else ("network",)
         return [o for o in orders if o["status"] == "paid" and o["kind"] in kinds]
 
     def view_record(title, r):
@@ -3620,6 +3544,8 @@ def main(page: ft.Page):
                                 confirm("Cancel order", lambda: cancel(r))]
                 elif r["status"] != "paid":
                     actions.append(button("Contact support", show_support, False))
+                elif r.get("kind") == "varsity":
+                    actions.append(button("Open Varsity", lambda: nav("show_varsity")))
                 elif key == "network":
                     actions.append(button("Open Network", lambda: nav("show_network")))
                 elif r.get("item_id"):
