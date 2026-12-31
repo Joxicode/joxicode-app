@@ -38,6 +38,15 @@ def env(key, default=""):
 NET_CACHE = {}  # shared job list, refreshed every 6 hours
 
 
+def clean_ai(value):
+    """Remove markdown symbols so AI text reads cleanly."""
+    import re
+
+    value = re.sub(r"\*\*|__|`", "", str(value or ""))
+    value = re.sub(r"(?m)^\s*#{1,6}\s*", "", value)
+    return re.sub(r"(?m)^(\s*)\*\s+", r"\1• ", value).strip()
+
+
 def ai_ask(prompt):
     """One call to OpenRouter's free models."""
     import httpx
@@ -46,7 +55,7 @@ def ai_ask(prompt):
                    headers={"Authorization": f"Bearer {env('OPENROUTER_API_KEY')}"},
                    json={"model": "openrouter/free", "messages": [{"role": "user", "content": prompt}]})
     r.raise_for_status()
-    return (r.json()["choices"][0]["message"].get("content") or "").strip()
+    return clean_ai(r.json()["choices"][0]["message"].get("content"))
 
 
 def keywords(query):
@@ -489,7 +498,7 @@ def main(page: ft.Page):
         places = {"show_home": 0, "show_admin": 0, "show_notifications": 0, "show_reminders": 0,
                   "show_admin_tickets": 1, "show_history": 2, "show_admin_payments": 2,
                   "show_payment": 2, "show_reward": 3, "show_admin_reward": 1,
-                  "show_finance": 3, "show_history_section": 2, "show_purchases": 0, "show_finance_section": 3,
+                  "show_finance": 3, "show_feedback": 4, "show_history_section": 2, "show_purchases": 0, "show_finance_section": 3,
                   "show_admin_history": 2, "show_records": 2, "add_entry": 3,
                   "show_account": 4, "show_legal": 4, "show_support": 4}
         tab = places.get(name, 1)
@@ -887,7 +896,7 @@ def main(page: ft.Page):
     def request_card(x):
         return card(
             text(x.get("project_type"), bold=True),
-            text(x.get("details", ""), 13, MUTED),
+            text(clean_ai(x.get("details")), 13, MUTED),
             text(f"Status: {x.get('status')}", 13, BLUE),
         )
 
@@ -1113,7 +1122,7 @@ def main(page: ft.Page):
                     "status": "open",
                 },
                 "Message sent.",
-                show_support,
+                lambda: (notify_admins("New support message", message.value[:150]), show_support()),
             )
 
         shell(
@@ -1169,7 +1178,7 @@ def main(page: ft.Page):
                 card(full, user, password, button("Save changes", save)),
                 header("More"),
                 button("Help and support", show_admin_tickets if admin else show_support, False, I.HELP),
-                link_button("Send app feedback on WhatsApp", wa("Joxicode app feedback: "), I.FEEDBACK),
+                button("Send app feedback", show_feedback, False, I.FEEDBACK),
                 link_button("Share the app", "https://wa.me/?text=" + urllib.parse.quote(
                     f"Join me on Joxicode {env('APP_URL')}"), I.SHARE),
                 header("Legal and information"),
@@ -1454,8 +1463,28 @@ def main(page: ft.Page):
             return card(text(t.get("message"), bold=True), sent, reply,
                         button("Send reply", send, icon=I.SEND))
 
-        shell([header("Support inbox"),
-               *records(fetch("joxicode_support_tickets"), render, "No messages yet.")], 1)
+        tickets = fetch("joxicode_support_tickets")
+        seen = {t["id"] for t in tickets}
+        inbox = column(records(tickets, render, "No messages yet."))
+        shell([header("Support inbox", "New messages appear here automatically."), inbox], 1)
+        here = page.navigation_bar
+
+        async def listen():
+            while page.navigation_bar is here:  # stops when the admin leaves
+                await asyncio.sleep(5)
+                try:
+                    fresh = [t for t in await asyncio.to_thread(latest_tickets) if t["id"] not in seen]
+                    if fresh and page.navigation_bar is here:
+                        if not seen:
+                            inbox.controls.clear()
+                        seen.update(t["id"] for t in fresh)
+                        inbox.controls[:0] = [render(t) for t in fresh]  # typed replies are kept
+                        inbox.update()
+                        toast("New message received.")
+                except Exception as exc:
+                    print("Inbox:", exc)
+
+        page.run_task(listen)
 
     def day(value):
         return str(value)[:16].replace("T", " ") if value else "Never"
@@ -2700,7 +2729,7 @@ def main(page: ft.Page):
                 print("Updates error:", exc)
         rows = [
             text(x.get("project_type"), 17, bold=True),
-            text(x.get("details", ""), 13, MUTED),
+            text(clean_ai(x.get("details")), 13, MUTED),
             text(names.get(st, st), 13, BLUE, True),
         ]
         if x.get("quote_amount") is not None:
@@ -2842,7 +2871,7 @@ def main(page: ft.Page):
             [
                 header("Create quotation", x.get("project_type")),
                 card(
-                    text(x.get("details", ""), 13, MUTED),
+                    text(clean_ai(x.get("details")), 13, MUTED),
                     amount,
                     timeline,
                     scope,
@@ -3572,6 +3601,29 @@ def main(page: ft.Page):
         found = rows("joxicode_orders", title=f"Project review #{str(x['id'])[:8]}")
         return any(o["status"] == "paid" for o in found)
 
+    def send_to_support(message):
+        try:
+            sb.table("joxicode_support_tickets").insert(
+                {"user_id": uid(), "subject": "Support", "message": message, "status": "open"}).execute()
+        except Exception as exc:
+            return toast(f"Could not send: {str(exc)[:100]}", True)
+        notify_admins("New message from a user", message[:150])
+        toast("Sent to admin. Replies appear under Support.")
+
+    def show_feedback():
+        message = field("Your feedback about the app", lines=4)
+
+        def send():
+            body = (message.value or "").strip()
+            if not body:
+                return toast("Type your feedback.", True)
+            send_to_support(f"App feedback: {body}")
+            message.value = ""
+            message.update()
+
+        shell([header("App feedback"), card(message, button("Send", send, icon=I.SEND)),
+               button("See replies", show_support, False, I.SUPPORT_AGENT)], 4)
+
     def show_services():
         shell([header("Services", "Choose what you need."), *[
             card(ft.Icon(icon, color=BLUE, size=32), text(name, 19, bold=True), text(about, 13, MUTED),
@@ -3646,12 +3698,12 @@ def main(page: ft.Page):
             elif key == "reward":
                 name, info = money(r["amount"]), f"{r.get('service')} | {r['status']}"
                 if r["status"] == "due":
-                    actions.append(link_button("Request payout", wa(
-                        f"Joxicode payout request: {money(r['amount'])} for {r.get('service')}"), I.PAYMENTS))
+                    actions.append(button("Request payout", lambda: send_to_support(
+                        f"Payout request: {money(r['amount'])} for {r.get('service')}"), False, I.PAYMENTS))
             elif key == "payments":
                 name, info = money(r.get("amount")), f"{r.get('purpose')} | {r.get('status')}"
-                actions.append(link_button("Ask support", wa(
-                    f"Joxicode payment question. Reference: {r.get('reference')}"), I.CHAT))
+                actions.append(button("Ask support", lambda: send_to_support(
+                    f"Payment question. Reference: {r.get('reference')}"), False, I.CHAT))
             else:
                 name, info = r["title"], f"{money(r.get('price'))} | {r['status']}"
                 if r["status"] == "unpaid":
@@ -3696,8 +3748,8 @@ def main(page: ft.Page):
         shell([header("Reward", "Earn 10% on Network, Varsity and project review; 5% on project work (max N20,000)."),
                card(text("To be paid", 13, MUTED), text(money(due), 28, BLUE, True),
                     text(f"Already paid: {money(paid)}", 13, MUTED),
-                    *([link_button("Request payout on WhatsApp", wa(
-                        f"Referral payout request. Code {code}, amount {money(due)}"), I.PAYMENTS)] if due else [])),
+                    *([button("Request payout", lambda: send_to_support(
+                        f"Payout request. Code {code}, amount {money(due)}"), False, I.PAYMENTS)] if due else [])),
                card(text("Your code", 13, MUTED), ft.Text(code, size=24, selectable=True),
                     link_button("Invite on WhatsApp", "https://wa.me/?text=" + urllib.parse.quote(invite), I.SHARE)),
                card(friend, button("Use code", use, False)),
@@ -3740,7 +3792,7 @@ def main(page: ft.Page):
         "Referral Terms": "You earn a cash bonus on verified payments by a new customer: 10% on Network, "
             "Varsity and project review fees, and 5% on project payments up to N20,000 each, when they "
             "used your code. No bonus for referring yourself, unverified or refunded payments, or fraud. "
-            "Request payout on WhatsApp. We may change the rate for future payments.",
+            "Request payout in the app. We may change the rate for future payments.",
         "About Joxicode": "Joxicode Technologies. Learn. Build. Monetize. Contact us on WhatsApp 09060822880.",
     }
 
@@ -3776,6 +3828,26 @@ def main(page: ft.Page):
                 print("Install reminder stopped:", exc)
                 return
 
+    def latest_tickets():
+        return (sb.table("joxicode_support_tickets").select("*")
+                .order("created_at", desc=True).limit(10).execute().data or [])
+
+    async def admin_alerts():
+        """Tell a signed-in admin when a new user message arrives."""
+        known = None
+        while True:
+            await asyncio.sleep(15)
+            try:
+                if not state["user"] or not state["admin"]:
+                    known = None
+                    continue
+                ids = {t["id"] for t in await asyncio.to_thread(latest_tickets)}
+                if known is not None and ids - known:
+                    toast("New user message. Open Operation, then Support.")
+                known = ids
+            except Exception as exc:
+                print("Admin alerts:", exc)
+
     # ---------- startup ----------
     async def start():
         brand_screen(
@@ -3792,6 +3864,7 @@ def main(page: ft.Page):
     screens.update({k: v for k, v in locals().items() if inspect.isfunction(v)})
 
     page.run_task(start)
+    page.run_task(admin_alerts)
     page.run_task(install_reminder)
 
 
