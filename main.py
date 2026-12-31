@@ -1371,6 +1371,17 @@ def main(page: ft.Page):
                 ).execute()
             except Exception as exc:
                 toast(f"Order not updated: {exc}", True)
+        try:
+            order = rows("joxicode_orders", id=item.get("order_id")) if item.get("order_id") else []
+            title = order[0]["title"] if order else ""
+            if title.startswith("Project deposit #"):
+                for x in rows("joxicode_project_requests", user_id=item["user_id"]):
+                    if str(x["id"])[:8] == title.split("#")[1] and x["status"] == "accepted":
+                        sb.table("joxicode_project_requests").update(
+                            {"status": "in_progress"}).eq("id", x["id"]).execute()
+                        notify([item["user_id"]], "Project activated", "Deposit received. Work has started.")
+        except Exception as exc:
+            toast(f"Project not activated: {str(exc)[:90]}", True)
         show_admin_payments()
         insert(
             "joxicode_notifications",
@@ -1641,7 +1652,7 @@ def main(page: ft.Page):
         shell(
             [
                 header("Project"),
-                button("Request a project", show_quote, icon=I.ADD),
+                button("Plan a project with AI", show_project_ai, icon=I.AUTO_AWESOME),
                 *records(
                     fetch("joxicode_project_requests", True),
                     render,
@@ -1654,7 +1665,7 @@ def main(page: ft.Page):
                         text(d, 13, MUTED),
                         button(
                             "Use this example",
-                            lambda k=k, d=d: show_quote(k, d),
+                            lambda d=d: show_project_ai(d),
                             False,
                         ),
                     )
@@ -1707,7 +1718,7 @@ def main(page: ft.Page):
     def show_operations():
         shell([header("Operation", "Run your business from here."), *menu_cards([
             (I.SCHOOL, "Varsity", "Lessons, live classes, sessions and images.", show_admin_varsity),
-            (I.GROUPS, "Network", "Posts, payment approvals and subscribers.", lambda: nav("show_network")),
+            (I.GROUPS, "Network", "Payment approvals and subscribers.", lambda: nav("show_network")),
             (I.WORK, "Project", "Requests, quotations and progress.", show_admin_projects),
             (I.CAMPAIGN, "Campaign", "Ads, notices and payment reminders.", show_admin_campaign),
             (I.CARD_GIFTCARD, "Reward", "Referral bonuses to pay.", lambda: nav("show_admin_reward")),
@@ -2720,6 +2731,7 @@ def main(page: ft.Page):
             ]
         if admin:
             if st == "submitted":
+                rows.append(text("Review fee: paid" if review_paid(x) else "Review fee: not verified", 13, BLUE, True))
                 rows.append(button("Create quotation", lambda: show_quotation(x)))
             elif st == "accepted":
                 rows.append(
@@ -2752,16 +2764,17 @@ def main(page: ft.Page):
                 rows.append(
                     button("Review and accept quotation", lambda: show_accept(x))
                 )
+            if st == "submitted" and not review_paid(x):
+                rows.append(button(f"Pay review fee {money(review_fee())}", lambda: purchase(
+                    "project", f"Project review #{str(x['id'])[:8]}", review_fee())))
             if st in ("accepted", "in_progress"):
-                rows.append(
-                    button(
-                        "Pay deposit",
-                        lambda: purchase(
-                            "project", f"{x.get('project_type')} deposit", 0
-                        ),
-                        False,
-                    )
-                )
+                share = (parse_amount(env("PROJECT_DEPOSIT_PERCENT")) or 50) / 100
+                total = float(x.get("quote_amount") or 0)
+                label = "initial deposit" if st == "accepted" else "balance"
+                amount = round(total * (share if st == "accepted" else 1 - share))
+                rows.append(button(f"Pay {label} {money(amount)}", lambda: purchase(
+                    "project", f"Project {'deposit' if label != 'balance' else 'balance'} #{str(x['id'])[:8]}",
+                    amount)))
         return card(*rows)
 
     def set_status(x, status, message, progress=None):
@@ -2785,6 +2798,23 @@ def main(page: ft.Page):
             field("Delivery time (for example 3 weeks)"),
         )
         scope = field("What is included", lines=5)
+
+        async def draft():
+            toast("Drafting, please wait...")
+            try:
+                reply = await asyncio.to_thread(ai_ask, (
+                    "Draft a quotation for a small Nigerian software studio. Only JSON with keys "
+                    "amount (number in naira), timeline (short text), scope (plain text list of what is "
+                    f"included and excluded). Project: {x.get('details')}"))
+                q = json.loads(reply[reply.index("{"): reply.rindex("}") + 1])
+                items = q.get("scope")
+                amount.value = str(q.get("amount") or "")
+                timeline.value = str(q.get("timeline") or "")
+                scope.value = "\n".join(map(str, items)) if isinstance(items, list) else str(items or "")
+                page.update()
+            except Exception as exc:
+                print("Quote draft:", exc)
+                toast("Could not draft. Try again or type it yourself.", True)
 
         def send():
             value = parse_amount(amount.value)
@@ -2816,6 +2846,7 @@ def main(page: ft.Page):
                     amount,
                     timeline,
                     scope,
+                    button("Draft with AI", lambda: page.run_task(draft), False, I.AUTO_AWESOME),
                     button("Send quotation to user", send),
                 ),
             ],
@@ -3258,42 +3289,19 @@ def main(page: ft.Page):
         if state["admin"]:
             return admin_home()
         end = expiry()
-        code = uid()[:8]
-        friend = field("Friend's referral code (before your first approval)")
-        mine = rows("joxicode_referrals", referrer=uid())
         content = ([header("Network", f"Active until {end:%d %B %Y}"),
                     button("AI search", show_network_ai, icon=I.AUTO_AWESOME),
-                    button("Community chat", show_chat, False, I.FORUM),
-                    *records(rows("joxicode_network_posts"), post_card, "No posts yet."),
                     button("Renew 30 days", subscribe, False)] if end else
-                   [header("Network", "News, job openings, updates and referral bonuses."),
+                   [header("Network", "AI search for jobs, communities and news."),
                     card(text(f"{money(FEE)} for 30 days", 22, bold=True),
-                         button("Subscribe", subscribe, icon=I.STAR)),
-                    ])
+                         button("Subscribe", subscribe, icon=I.STAR))])
         shell(content, 1)
 
     def admin_home():
-        title, body, link = field("Title"), field("Details", lines=4), field("Link (https://...)")
-        kind = dropdown("Type", ["News", "Update", "Job", "Referral bonus", "Sponsored"])
-        kind.value = "News"
-        image, image_row = media_field("Image link", ["png", "jpg", "jpeg", "webp"])
-
-        def publish():
-            url = (link.value or "").strip()
-            if not (title.value or "").strip() or (url and not url.startswith("https://")):
-                return toast("Add a title. Links must start with https://", True)
-            run(lambda: sb.table("joxicode_network_posts").insert({
-                "kind": kind.value, "title": title.value.strip(), "body": body.value,
-                "link": url or None, "image_url": image.value or None}).execute(),
-                "Published.", show_network)
-
         shell([header("Network control"),
                button("Payments to approve", show_net_requests, icon=I.PAYMENTS),
                button("Subscribers", show_net_members, False, I.PEOPLE),
-               button("AI search", show_network_ai, icon=I.AUTO_AWESOME),
-                    button("Community chat", show_chat, False, I.FORUM),
-               card(kind, title, body, link, image_row, button("Publish", publish)),
-               *[post_card(p, True) for p in rows("joxicode_network_posts")]], 3)
+               button("AI search", show_network_ai, False, I.AUTO_AWESOME)], 3)
 
     def show_net_requests():
         who = names()
@@ -3456,6 +3464,113 @@ def main(page: ft.Page):
         topic.on_submit = lambda e: search()
         shell([header("Varsity", "Choose your level, type what you want to learn and press Enter."),
                level, topic, button("Build my plan", search, icon=I.AUTO_AWESOME), results], 1)
+
+    def show_project_ai(idea=""):
+        talk = state.setdefault("chat", [])
+        feed, status = column([]), column([])
+        message = field("Describe your idea, problem or project", lines=2)
+        message.value = idea
+        busy = []
+
+        def draw():
+            feed.controls = [ft.Container(
+                ft.Text(t, color=NAVY, selectable=True), padding=12, border_radius=14,
+                bgcolor="#D6E8FF" if who == "You" else WHITE) for who, t in talk]
+
+        def ask(prompt, done):
+            day = ("chat", uid(), datetime.now().date())
+            if busy:
+                return
+            if not env("OPENROUTER_API_KEY"):
+                return toast("The AI assistant is not set up yet.", True)
+            if NET_CACHE.get(day, 0) >= 15:
+                return toast("Daily chat limit reached. Try again tomorrow.", True)
+            NET_CACHE[day] = NET_CACHE.get(day, 0) + 1
+            busy.append(True)
+            status.controls = [ft.ProgressBar(color=BLUE)]
+            status.update()
+
+            async def go():
+                try:
+                    done(await asyncio.to_thread(ai_ask, prompt))
+                except Exception as exc:
+                    print("Project AI:", exc)
+                    toast("The AI is busy. Please try again.", True)
+                finally:
+                    busy.clear()
+                    status.controls = []
+                    page.update()
+
+            page.run_task(go)
+
+        def transcript():
+            return "\n".join(f"{who}: {t}" for who, t in talk)[-6000:]
+
+        def send():
+            words = (message.value or "").strip()[:1000]
+            if not words:
+                return toast("Type your message.", True)
+
+            def done(reply):
+                if not reply:
+                    raise ValueError("empty reply")
+                talk.extend([("You", words), ("Assistant", reply)])
+                message.value = ""
+                draw()
+
+            ask("You are the Joxicode project assistant. Help the client shape a software or digital "
+                "project. Reply briefly in plain text, suggest features and ask at most one question. "
+                "Never state prices or delivery dates. When the idea is clear, tell them to tap "
+                f"Send request.\n{transcript()}\nYou: {words}\nAssistant:", done)
+
+        def submit():
+            if not talk:
+                return toast("Chat about your project first.", True)
+
+            def done(brief):
+                if not brief:
+                    raise ValueError("empty brief")
+                try:
+                    row = sb.table("joxicode_project_requests").insert({
+                        "user_id": uid(), "project_type": "AI planned project", "details": brief,
+                        "status": "submitted"}).execute().data[0]
+                except Exception as exc:
+                    return toast(f"Could not send: {str(exc)[:100]}", True)
+                talk.clear()
+                notify_admins("New project request", brief[:150])
+                purchase("project", f"Project review #{str(row['id'])[:8]}", review_fee())
+
+            ask("Write a clear project brief from this chat: goal, users, main features and notes. "
+                f"Plain text, under 250 words, only what was discussed.\n{transcript()}", done)
+
+        def restart():
+            talk.clear()
+            draw()
+            page.update()
+
+        draw()
+        shell([header("Project assistant", "Chat until the idea is right, then send your request."),
+               feed, status, message, button("Send message", send, icon=I.SEND),
+               button(f"Send request - review fee {money(review_fee())}", submit, False, I.OUTBOX),
+               button("Start over", restart, False),
+               text("Your chat is processed by AI providers. Do not type passwords or private details.",
+                    12, MUTED)], 1)
+
+    def review_fee():
+        return parse_amount(env("PROJECT_REVIEW_FEE")) or 2000
+
+    def notify_admins(title, message):
+        try:  # a failed notice must not stop the request
+            ids = admin_ids()
+            if ids:
+                sb.table("joxicode_notifications").insert(
+                    [{"user_id": i, "title": title, "message": message} for i in ids]).execute()
+        except Exception as exc:
+            print("Admin notice:", exc)
+
+    def review_paid(x):
+        found = rows("joxicode_orders", title=f"Project review #{str(x['id'])[:8]}")
+        return any(o["status"] == "paid" for o in found)
 
     def show_services():
         shell([header("Services", "Choose what you need."), *[
