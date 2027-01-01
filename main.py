@@ -416,7 +416,7 @@ def main(page: ft.Page):
         tabs = [
             (I.DASHBOARD, "Dashboard", show_admin if admin else show_home),
             (I.TUNE, "Operation", show_operations) if admin else
-            (I.APPS, "Services", lambda: nav("show_services")),
+            (I.APPS, "Service", lambda: nav("show_services")),
             (I.HISTORY, "History", (lambda: nav("show_admin_history")) if admin else lambda: nav("show_history")),
             (I.ACCOUNT_BALANCE, "Finance", show_finance) if admin else\
             (I.CARD_GIFTCARD, "Reward", lambda: nav("show_reward")),
@@ -3647,7 +3647,7 @@ def main(page: ft.Page):
                button("See replies", show_support, False, I.SUPPORT_AGENT)], 4)
 
     def show_services():
-        shell([header("Services", "Choose what you need."), *[
+        shell([header("Service", "Choose what you need."), *[
             card(ft.Icon(icon, color=BLUE, size=32), text(name, 19, bold=True), text(about, 13, MUTED),
                  button(f"Open {name}", lambda target=target: nav(target)))
             for icon, name, about, target in [
