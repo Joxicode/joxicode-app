@@ -1176,11 +1176,12 @@ def main(page: ft.Page):
             [
                 header("Profile", getattr(state["user"], "email", "")),
                 card(full, user, password, button("Save changes", save)),
-                header("More"),
-                button("Help and support", show_admin_tickets if admin else show_support, False, I.HELP),
-                button("Send app feedback", show_feedback, False, I.FEEDBACK),
-                link_button("Share the app", "https://wa.me/?text=" + urllib.parse.quote(
-                    f"Join me on Joxicode {env('APP_URL')}"), I.SHARE),
+                *([] if admin else [
+                    header("More"),
+                    button("Help and support", show_support, False, I.HELP),
+                    button("Send app feedback", show_feedback, False, I.FEEDBACK),
+                    link_button("Share the app", "https://wa.me/?text=" + urllib.parse.quote(
+                        f"Join me on Joxicode {env('APP_URL')}"), I.SHARE)]),
                 header("Legal and information"),
                 *[button(name, lambda name=name: show_legal(name), False, I.DESCRIPTION) for name in LEGAL],
                 button("Logout", logout, False, I.LOGOUT),
@@ -1746,19 +1747,40 @@ def main(page: ft.Page):
 
     def show_operations():
         shell([header("Operation", "Run your business from here."), *menu_cards([
-            (I.SCHOOL, "Varsity", "Lessons, live classes, sessions and images.", show_admin_varsity),
-            (I.GROUPS, "Network", "Payment approvals and subscribers.", lambda: nav("show_network")),
-            (I.WORK, "Project", "Requests, quotations and progress.", show_admin_projects),
-            (I.CAMPAIGN, "Campaign", "Ads, notices and payment reminders.", show_admin_campaign),
+            (I.SCHOOL, "Varsity", "AI course finder: approvals and subscribers.", show_admin_varsity),
+            (I.WORK, "Project", "Requests, AI quotations and progress.", show_admin_projects),
+            (I.GROUPS, "Network", "AI search: approvals and subscribers.", lambda: nav("show_network")),
             (I.CARD_GIFTCARD, "Reward", "Referral bonuses to pay.", lambda: nav("show_admin_reward")),
             (I.SUPPORT_AGENT, "Support", "Read and reply to user messages.", show_admin_tickets),
+            (I.CAMPAIGN, "Campaign", "Ads, notices and payment reminders.", show_admin_campaign),
             (I.PEOPLE, "Users", "Everyone who has joined.", show_admin_users)])], 1)
 
     def show_admin_varsity():
-        shell([header("Varsity"),
-               button("Add lesson", lambda: publish("joxicode_lessons", "Lesson"), icon=I.ADD),
-               button("Live classes", show_live_admin, False, I.VIDEOCAM),
-               button("Courses, sessions and images", show_content, False, I.IMAGE)], 1)
+        who = {u["id"]: u.get("full_name") or u.get("username") for u in members()}
+        pending = [x for x in fetch("joxicode_payment_submissions", status="pending")
+                   if str(x.get("purpose", "")).startswith("Varsity")]
+
+        def change(user, days):
+            try:
+                sb.rpc("joxicode_varsity_set", {"p_user": user, "p_days": days}).execute()
+            except Exception as exc:
+                return toast(f"Could not update: {str(exc)[:90]}", True)
+            show_admin_varsity()
+            toast("Updated.")
+
+        shell([header("Varsity", "Confirm money in your bank before approving."),
+               header("Payments to approve"),
+               *records(pending, lambda x: card(
+                   text(who.get(x["user_id"], "Member"), bold=True),
+                   text(f"{money(x.get('amount'))} | reference {x.get('reference')}", 13),
+                   button("Payment confirmed: give 30 days", lambda x=x: verify(x))), "Nothing to approve."),
+               header("Subscribers"),
+               *records(rows("joxicode_varsity_members", "expires_at"), lambda m: card(
+                   text(who.get(m["user_id"], "Member"), bold=True),
+                   text(f"Expires {m['expires_at'][:10]}", 13),
+                   button("Add 30 bonus days", lambda m=m: change(m["user_id"], 30), False),
+                   button("Remove access", lambda m=m: change(m["user_id"], 0), False)),
+                   "No subscribers yet.")], 1)
 
     def show_admin_campaign():
         def remind(o):
@@ -2607,7 +2629,7 @@ def main(page: ft.Page):
 
     def add_entry(bucket):
         names = {
-            "venture": ["Lesson", "Project", "Network", "Offline deal", "Other"],
+            "venture": ["Varsity", "Project", "Network", "Offline deal", "Other"],
             "reserve": ["Savings", "Investment", "Dividend"],
             "expense": ["Business", "Personal", "Giveaway"],
         }
@@ -3822,7 +3844,8 @@ def main(page: ft.Page):
                     content=ft.Text("Android (Chrome): open the menu, then tap Install app or "
                                     "Add to Home screen.\n\niPhone (Safari): tap Share, then "
                                     "Add to Home Screen."),
-                    actions=[ft.TextButton("Don't show again", on_click=never),
+                    actions=[*([ft.TextButton("Download app", url=env("APK_URL"))] if env("APK_URL") else []),
+                             ft.TextButton("Don't show again", on_click=never),
                              ft.TextButton("Later", on_click=lambda e: page.pop_dialog())]))
             except Exception as exc:
                 print("Install reminder stopped:", exc)
