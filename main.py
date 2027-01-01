@@ -2945,9 +2945,12 @@ def main(page: ft.Page):
         )
 
     def show_accept(x):
-        agree = ft.Checkbox(
-            label="I agree to the scope, price and delivery time above and ask Joxicode to proceed."
-        )
+        agree = ft.Checkbox()
+        # the label is a separate expanding text, so it wraps instead of being cut off
+        consent = ft.Row(vertical_alignment=ft.CrossAxisAlignment.START, controls=[
+            agree, ft.Container(expand=True, padding=ft.Padding.only(top=8), content=ft.Text(
+                "I agree to the scope, price and delivery time above and ask Joxicode to proceed.",
+                size=14, color=NAVY))])
 
         def answer(status, message):
             if status == "accepted" and not agree.value:
@@ -2979,7 +2982,7 @@ def main(page: ft.Page):
                         13,
                         MUTED,
                     ),
-                    agree,
+                    consent,
                     button(
                         "Accept and proceed",
                         lambda: answer("accepted", "the client accepted."),
