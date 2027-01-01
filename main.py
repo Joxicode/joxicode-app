@@ -1446,6 +1446,7 @@ def main(page: ft.Page):
         )
 
     def show_admin_projects():
+        state["senders"] = sender_directory()
         shell(
             [
                 header("Project requests", "Quote, track and hand over."),
@@ -2594,6 +2595,7 @@ def main(page: ft.Page):
     def show_records(area, period):
         data = area_rows(area, period)
         result = column([])
+        people = sender_directory()
 
         def view(r):
             body = "\n".join(f"{k.replace('_', ' ').title()}: {v}" for k, v in r.items()
@@ -2613,7 +2615,10 @@ def main(page: ft.Page):
                     actions.append(button("Mark verified", lambda: verify(r)))
             if area == "Support":
                 actions.append(button("Reply", show_admin_tickets, False))
+            u = people.get(r.get("user_id"), {})
+            owner = u.get("full_name") or u.get("username")
             return card(text(name[:90], bold=True), text(f"{date} {value} {status}", 12, MUTED),
+                        *([text(f"From: {owner}", 13, BLUE, True)] if owner else []),
                         ft.Row(actions, wrap=True))
 
         def listing():
@@ -2745,6 +2750,12 @@ def main(page: ft.Page):
     def admin_ids():
         return [u["id"] for u in members() if u.get("role") == "admin"]
 
+    def sender_directory():
+        people = {u["id"]: u for u in load_users()}
+        for u in members():  # fallback if the users function is unavailable
+            people.setdefault(u["id"], u)
+        return people
+
     def project_card(x, admin=False):
         names = {
             "submitted": "Waiting for quotation",
@@ -2846,6 +2857,15 @@ def main(page: ft.Page):
                 rows.append(button(f"Pay {label} {money(amount)}", lambda: purchase(
                     "project", f"Project {'deposit' if label != 'balance' else 'balance'} #{str(x['id'])[:8]}",
                     amount)))
+        if admin:
+            u = (state.get("senders") or {}).get(x.get("user_id"), {})
+            rows.insert(0, ft.Container(
+                padding=12, border_radius=12, bgcolor="#F4F7FB",
+                content=ft.Column(spacing=3, tight=True, controls=[
+                    text(f"From: {u.get('full_name') or u.get('username') or 'Unknown user'}", 15, bold=True),
+                    ft.Text(f"@{u.get('username') or '-'} {u.get('email') or ''}", size=12,
+                            color=MUTED, selectable=True),
+                    text(f"Sent: {str(x.get('created_at'))[:10]}", 12, MUTED)])))
         return card(*rows)
 
     def set_status(x, status, message, progress=None):
