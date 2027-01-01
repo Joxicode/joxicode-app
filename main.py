@@ -19,12 +19,27 @@ from logo import (
     NAVY,
     WHITE,
     gradient,
-    hero,
     logo_control,
-    logo_with_brand,
 )
 
 load_dotenv()
+
+import logo
+
+logo.TAGLINE = "Learn. Build. Earn."
+
+
+def hero(width=280):
+    """A laptop with the Joxicode logo on its screen."""
+    return ft.Column(
+        spacing=6, tight=True, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+        controls=[
+            ft.Container(
+                width=width * 0.8, height=width * 0.5, bgcolor="#101B30", border_radius=14,
+                border=ft.Border.all(3, CYAN), alignment=ft.Alignment.CENTER,
+                content=logo_control(int(width * 0.32))),
+            ft.Container(width=width, height=10, bgcolor=BLUE, border_radius=6)])
+
 MUTED, BG, RED, GREEN = "#64748B", "#F4F7FB", "#B42318", "#126B45"
 I = ft.Icons
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
@@ -251,6 +266,8 @@ def main(page: ft.Page):
             filled=True,
             bgcolor=WHITE,
             border_color="#D8E1EC",
+            focused_border_color=BLUE,
+            focused_border_width=2,
         )
 
     def dropdown(label, values):
@@ -269,7 +286,8 @@ def main(page: ft.Page):
                 bgcolor=BLUE if primary else "#E8F0FC",
                 icon_color=WHITE if primary else NAVY,
                 shape=ft.RoundedRectangleBorder(radius=14),
-                padding=16,
+                padding=ft.Padding.symmetric(horizontal=18, vertical=16),
+                elevation=0,
             ),
         )
 
@@ -283,18 +301,33 @@ def main(page: ft.Page):
 
     def card(*controls):
         return ft.Container(
-            column(list(controls), tight=True),
-            padding=18,
-            bgcolor=WHITE,
-            border_radius=20,
-            border=ft.Border.all(1, "#E6ECF3"),
-        )
+            column(list(controls), tight=True), padding=18, bgcolor=WHITE, border_radius=18,
+            border=ft.Border.all(1, "#E3EAF4"),
+            shadow=ft.BoxShadow(blur_radius=18, color="#12071427", offset=ft.Offset(0, 6)))
+
+    def nav_card(icon, title, about, go):
+        """A whole card that opens a section."""
+        box = card(ft.Row(spacing=14, controls=[
+            ft.Container(ft.Icon(icon, color=BLUE, size=26), width=50, height=50, border_radius=14,
+                         bgcolor="#E8F0FC", alignment=ft.Alignment.CENTER),
+            ft.Column(expand=True, spacing=2, controls=[text(title, 16, bold=True), text(about, 12, MUTED)]),
+            ft.Icon(I.CHEVRON_RIGHT, color=MUTED)]))
+        box.ink, box.on_click = True, lambda e: go()
+        return box
+
+    def copyright_line(color=MUTED):
+        return ft.Container(
+            padding=ft.Padding.only(top=8, bottom=16), alignment=ft.Alignment.CENTER,
+            content=ft.Text(f"\u00a9 {datetime.now().year} Joxicode Technologies. All rights reserved.",
+                            size=11, color=color, text_align=ft.TextAlign.CENTER))
 
     def header(title, subtitle=""):
-        rows = [text(title, 23, bold=True)]
+        rows = [text(title, 22, bold=True)]
         if subtitle:
             rows.append(text(subtitle, 13, MUTED))
-        return ft.Column(rows, spacing=4)
+        return ft.Row(spacing=10, vertical_alignment=ft.CrossAxisAlignment.START, controls=[
+            ft.Container(width=4, height=28, bgcolor=BLUE, border_radius=2),
+            ft.Column(rows, spacing=3, expand=True)])
 
     def stat(icon, label, value):
         return ft.Container(
@@ -313,7 +346,9 @@ def main(page: ft.Page):
         )
 
     def records(items, render, empty):
-        return [render(x) for x in items] or [card(text(empty, color=MUTED))]
+        return [render(x) for x in items] or [card(
+            ft.Icon(I.INBOX_OUTLINED, color="#9AA9BF", size=36),
+            ft.Text(empty, color=MUTED, size=13, text_align=ft.TextAlign.CENTER))]
 
     # ---------- data ----------
     def members():
@@ -378,19 +413,16 @@ def main(page: ft.Page):
         page.add(control)
 
     def brand_screen(*controls):
+        middle = ft.Column(list(controls), tight=True, spacing=16,
+                           horizontal_alignment=ft.CrossAxisAlignment.CENTER)
         box = ft.Container(
-            expand=True,
-            gradient=gradient(),
-            alignment=ft.Alignment.CENTER,
-            content=ft.Column(
-                list(controls),
-                tight=True,
-                spacing=22,
+            expand=True, gradient=gradient(),
+            content=ft.SafeArea(expand=True, content=ft.Column(
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            ),
-        )
+                controls=[ft.Container(middle, expand=True, alignment=ft.Alignment.CENTER),
+                          copyright_line("#AFC8E8")])))
         screen(box, NAVY)
-        reveal(box.content)
+        reveal(middle)
 
     def nav(name, *args):
         target = screens.get(name)
@@ -504,15 +536,10 @@ def main(page: ft.Page):
         tab = places.get(name, 1)
 
         if len(hist) > 1:
-            controls = [
-                ft.TextButton(
-                    content=ft.Row(
-                        [ft.Icon(I.ARROW_BACK, color=BLUE), text("Back", 15, BLUE, True)],
-                        tight=True,
-                    ),
-                    on_click=lambda e: go_back(),
-                )
-            ] + list(controls)
+            controls = [ft.Row([ft.TextButton(
+                content=ft.Row([ft.Icon(I.ARROW_BACK, color=BLUE, size=18),
+                                text("Back", 14, BLUE, True)], tight=True),
+                on_click=lambda e: go_back())])] + list(controls)
 
         body = ft.Container(
             column(controls, scroll=ft.ScrollMode.AUTO),
@@ -598,18 +625,12 @@ def main(page: ft.Page):
                 toast(f"{'Signup' if signup else 'Login'} failed: {exc}", True)
 
         top = ft.Container(
-            gradient=gradient(),
-            padding=24,
+            gradient=gradient(), padding=ft.Padding.symmetric(horizontal=20, vertical=26),
             border_radius=ft.BorderRadius.only(bottom_left=36, bottom_right=36),
             content=ft.Column(
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                controls=[
-                    logo_control(62),
-                    hero(280),
-                    text("Learn. Build. Monetize.", 22, WHITE, True),
-                ],
-            ),
-        )
+                spacing=8, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                controls=[hero(190 if signup else 240), text("Joxicode", 28, WHITE, True),
+                          text("Learn. Build. Earn.", 14, CYAN)]))
         form = card(
             header(
                 "Create your account" if signup else "Welcome back",
@@ -628,7 +649,7 @@ def main(page: ft.Page):
             ),
         )
         page_body = column(
-            [top, ft.Container(form, padding=16)],
+            [top, ft.Container(form, padding=16), copyright_line()],
             scroll=ft.ScrollMode.AUTO,
             expand=True,
         )
@@ -1742,8 +1763,7 @@ def main(page: ft.Page):
         )
 
     def menu_cards(items):
-        return [card(ft.Icon(icon, color=BLUE, size=30), text(name, 18, bold=True), text(about, 13, MUTED),
-                     button(f"Open {name}", go)) for icon, name, about, go in items]
+        return [nav_card(icon, name, about, go) for icon, name, about, go in items]
 
     def show_operations():
         shell([header("Operation", "Run your business from here."), *menu_cards([
@@ -3081,7 +3101,8 @@ def main(page: ft.Page):
         from reportlab.lib.pagesizes import A4, landscape
         from reportlab.lib.utils import ImageReader
         from reportlab.pdfgen import canvas
-        from logo import LOGO, TAGLINE
+        from logo import LOGO
+        TAGLINE = logo.TAGLINE
         out = io.BytesIO()
         w, h = landscape(A4)
         c = canvas.Canvas(out, pagesize=(w, h))
@@ -3648,12 +3669,10 @@ def main(page: ft.Page):
 
     def show_services():
         shell([header("Service", "Choose what you need."), *[
-            card(ft.Icon(icon, color=BLUE, size=32), text(name, 19, bold=True), text(about, 13, MUTED),
-                 button(f"Open {name}", lambda target=target: nav(target)))
-            for icon, name, about, target in [
+            nav_card(icon, title, about, lambda n=n: nav(n)) for icon, title, about, n in [
                 (I.SCHOOL, "Varsity", "AI roadmaps, free courses and certification options.", "show_varsity"),
                 (I.WORK, "Project", "Request a website, app or system.", "show_projects"),
-                (I.GROUPS, "Network", "News, jobs, updates and community.", "show_network")]]])
+                (I.GROUPS, "Network", "AI search for jobs, communities and news.", "show_network")]]], 1)
 
     HISTORY = {"varsity": ("Varsity", I.SCHOOL), "project": ("Project", I.WORK),
                "certificates": ("Certificates", I.WORKSPACE_PREMIUM),
@@ -3687,10 +3706,8 @@ def main(page: ft.Page):
         cards = []
         for key, (title, icon) in HISTORY.items():
             count = len(history_items(key))
-            cards.append(card(
-                ft.Row([ft.Icon(icon, color=BLUE, size=28), text(title, 18, bold=True)]),
-                text(f"{count} record{'' if count == 1 else 's'}", 13, MUTED),
-                button(f"Open {title}", lambda key=key: show_history_section(key), False)))
+            cards.append(nav_card(icon, title, f"{count} record{'' if count == 1 else 's'}",
+                                  lambda key=key: show_history_section(key)))
         shell([header("History", "Choose a section."), *cards], 2)
 
     def show_history_section(key):
@@ -3815,7 +3832,7 @@ def main(page: ft.Page):
             "Varsity and project review fees, and 5% on project payments up to N20,000 each, when they "
             "used your code. No bonus for referring yourself, unverified or refunded payments, or fraud. "
             "Request payout in the app. We may change the rate for future payments.",
-        "About Joxicode": "Joxicode Technologies. Learn. Build. Monetize. Contact us on WhatsApp 09060822880.",
+        "About Joxicode": "Joxicode Technologies. Learn. Build. Earn. Contact us on WhatsApp 09060822880.",
     }
 
     def show_legal(name):
@@ -3839,14 +3856,41 @@ def main(page: ft.Page):
                 if time.time() - float(await prefs.get("joxi_install_shown") or 0) < 1800:
                     continue
                 await prefs.set("joxi_install_shown", str(time.time()))
+                def steps(device, lines):
+                    return ft.Container(
+                        padding=12, border_radius=14, bgcolor="#F4F7FB",
+                        content=ft.Column(spacing=8, tight=True, controls=[
+                            text(device, 14, bold=True),
+                            *[ft.Row(vertical_alignment=ft.CrossAxisAlignment.START, controls=[
+                                ft.Container(ft.Text(str(n), size=12, color=WHITE), width=22, height=22,
+                                             bgcolor=BLUE, border_radius=11, alignment=ft.Alignment.CENTER),
+                                ft.Text(line, size=13, color=NAVY, expand=True)])
+                              for n, line in enumerate(lines, 1)]]))
+
+                banner = ft.Container(
+                    gradient=gradient(), border_radius=18, padding=16,
+                    content=ft.Column(
+                        tight=True, spacing=6, horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[logo_control(56), text("Install Joxicode", 20, WHITE, True),
+                                  text("Learn. Build. Earn.", 13, CYAN)]))
                 page.show_dialog(ft.AlertDialog(
-                    title=ft.Text("Get Joxicode on your phone"),
-                    content=ft.Text("Android (Chrome): open the menu, then tap Install app or "
-                                    "Add to Home screen.\n\niPhone (Safari): tap Share, then "
-                                    "Add to Home Screen."),
+                    content=ft.Column(
+                        tight=True, spacing=12, width=320, scroll=ft.ScrollMode.AUTO,
+                        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+                        controls=[
+                            banner,
+                            text("Open Joxicode from your home screen, just like an app.", 13, MUTED),
+                            steps("Android (use Chrome)", [
+                                "Tap the three dots (\u22ee) at the top right.",
+                                "Tap Add to Home screen or Install app.",
+                                "Tap Install, then find Joxicode on your phone."]),
+                            steps("iPhone (use Safari)", [
+                                "Tap the Share button.",
+                                "Tap Add to Home Screen.",
+                                "Tap Add."])]),
                     actions=[*([ft.TextButton("Download app", url=env("APK_URL"))] if env("APK_URL") else []),
                              ft.TextButton("Don't show again", on_click=never),
-                             ft.TextButton("Later", on_click=lambda e: page.pop_dialog())]))
+                             button("Got it", page.pop_dialog)]))
             except Exception as exc:
                 print("Install reminder stopped:", exc)
                 return
@@ -3874,7 +3918,9 @@ def main(page: ft.Page):
     # ---------- startup ----------
     async def start():
         brand_screen(
-            logo_with_brand(110),
+            logo_control(110),
+            text("Joxicode", 34, WHITE, True),
+            text("Learn. Build. Earn.", 14, CYAN),
             ft.ProgressBar(width=180, color=CYAN),
         )
         await asyncio.sleep(2)
