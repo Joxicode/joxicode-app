@@ -2964,11 +2964,8 @@ def main(page: ft.Page):
                 ).execute()
             except Exception as exc:
                 return toast(f"Could not save: {exc}", True)
-            notify(
-                admin_ids(),
-                "Quotation " + status,
-                f"{x.get('project_type')}: {message}",
-            )
+            notify_admins("Quotation " + status, f"{x.get('project_type')}: {message}")
+            toast("Your answer has been sent.")
             show_projects()
 
         shell(
