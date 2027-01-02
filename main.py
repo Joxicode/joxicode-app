@@ -535,8 +535,13 @@ def main(page: ft.Page):
                         expand=True,
                         spacing=0,
                         controls=[
-                            wordmark(19),
-                            ft.Text(f"Hi \U0001F44B, {p.get('username') or 'there'}{' (Admin)' if admin else ''}",
+                            ft.Row(spacing=8, controls=[
+                                wordmark(19),
+                                *([ft.Container(ft.Text("Admin", size=10, color=NAVY, weight=ft.FontWeight.BOLD),
+                                                bgcolor=CYAN, border_radius=8,
+                                                padding=ft.Padding.symmetric(horizontal=8, vertical=2))]
+                                  if admin else [])]),
+                            ft.Text(f"Hi \U0001F44B, {p.get('username') or 'there'}",
                                     color="#AFC8E8", size=12, max_lines=1,
                                     overflow=ft.TextOverflow.ELLIPSIS),
                         ],
