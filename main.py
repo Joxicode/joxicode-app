@@ -201,10 +201,10 @@ def learning_plan(topic, level):
 
 
 def wordmark(size=22):
-    """Joxi in white, Code in blue."""
+    """Joxi in white, code in blue."""
     return ft.Text(size=size, weight=ft.FontWeight.BOLD, spans=[
         ft.TextSpan("Joxi", style=ft.TextStyle(color=WHITE)),
-        ft.TextSpan("Code", style=ft.TextStyle(color="#3B9BFF"))])
+        ft.TextSpan("code", style=ft.TextStyle(color="#3B9BFF"))])
 
 
 def money(value):
