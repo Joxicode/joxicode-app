@@ -536,7 +536,7 @@ def main(page: ft.Page):
                         spacing=0,
                         controls=[
                             wordmark(19),
-                            ft.Text(f"Hi, {p.get('username') or 'there'} • {'Admin' if admin else 'Member'}",
+                            ft.Text(f"Hi \U0001F44B, {p.get('username') or 'there'}{' (Admin)' if admin else ''}",
                                     color="#AFC8E8", size=12, max_lines=1,
                                     overflow=ft.TextOverflow.ELLIPSIS),
                         ],
@@ -3530,9 +3530,19 @@ def main(page: ft.Page):
             page.run_task(go)
 
         shell([header("AI search", "Remote jobs, communities and news."), query,
-               ft.Row([button("Jobs", lambda: run_search(search_jobs), icon=I.WORK),
-                       button("Communities", lambda: run_search(search_communities), icon=I.GROUPS),
-                       button("News", lambda: run_search(search_news), icon=I.NEWSPAPER)], wrap=True),
+               ft.Row(spacing=8, controls=[
+                   ft.Container(
+                       expand=True, height=72, bgcolor=BLUE, border_radius=14, ink=True,
+                       on_click=lambda e, search=search: run_search(search),
+                       content=ft.Column(
+                           spacing=4, alignment=ft.MainAxisAlignment.CENTER,
+                           horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                           controls=[ft.Icon(icon, color=WHITE, size=22),
+                                     ft.Text(label, size=12, color=WHITE, weight=ft.FontWeight.BOLD,
+                                             max_lines=1, no_wrap=True)]))
+                   for label, icon, search in [("Jobs", I.WORK, search_jobs),
+                                               ("Communities", I.GROUPS, search_communities),
+                                               ("News", I.NEWSPAPER, search_news)]]),
                text("Check every result yourself. Never pay anyone to get a job.", 12, MUTED),
                results], 1)
 
