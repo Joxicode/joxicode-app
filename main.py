@@ -104,16 +104,64 @@ def search_jobs(query):
              j.get("url")) for j in best]
 
 
-def search_news(query):
-    """Recent world news from the free GDELT project."""
+NEWS_FEEDS = [("TechCrunch", "https://techcrunch.com/category/artificial-intelligence/feed/"),
+              ("BBC Technology", "https://feeds.bbci.co.uk/news/technology/rss.xml"),
+              ("BBC World", "https://feeds.bbci.co.uk/news/world/rss.xml")]
+
+
+def news_words(query):
+    """Drop filler words and spell out AI, because very short words are rejected."""
+    skip = {"current", "latest", "trending", "today", "news", "the", "and", "for", "about", "update", "updates"}
+    words = ["artificial intelligence" if w == "ai" else w for w in query.lower().split()]
+    return [w for w in words if len(w) > 2 and w not in skip]
+
+
+def feed_news(words):
+    """Backup source: publisher headlines, best matches first."""
+    import xml.etree.ElementTree as ET
+
     import httpx
 
-    r = httpx.get("https://api.gdeltproject.org/api/v2/doc/doc", timeout=45, params={
-        "query": f"{keywords(query)} sourcelang:english", "mode": "artlist", "format": "json",
-        "maxrecords": 8, "sort": "datedesc", "timespan": "7d"})
-    r.raise_for_status()
-    return [(a.get("title"), f"{a.get('domain')} | {a.get('seendate', '')[:8]}", a.get("url"))
-            for a in r.json().get("articles", [])]
+    if "artificial intelligence" in words:
+        words = words + ["ai"]
+    found = []
+    for source, url in NEWS_FEEDS:
+        try:
+            r = httpx.get(url, timeout=20, follow_redirects=True, headers={"User-Agent": "Joxicode/1.0"})
+            r.raise_for_status()
+            for item in ET.fromstring(r.content).findall(".//item")[:30]:
+                title = item.findtext("title") or ""
+                blob = f" {title} {item.findtext('description') or ''} ".lower()
+                score = sum(f" {w} " in blob for w in words) + (source == "TechCrunch" and "ai" in words)
+                if score or not words:
+                    date = (item.findtext("pubDate") or "")[:16]
+                    found.append((score, title, f"{source} | {date}", item.findtext("link")))
+        except Exception as exc:
+            print("Feed:", source, exc)
+    if not found and words:
+        return feed_news([])  # nothing matched: show the latest headlines instead
+    found.sort(key=lambda row: row[0], reverse=True)
+    return [row[1:] for row in found[:8]]
+
+
+def search_news(query):
+    """GDELT first; publisher feeds if it is busy or finds nothing."""
+    import httpx
+
+    words = news_words(query)
+    if words:
+        try:
+            r = httpx.get("https://api.gdeltproject.org/api/v2/doc/doc", timeout=20, params={
+                "query": " ".join(f'"{w}"' if " " in w else w for w in words) + " sourcelang:english",
+                "mode": "artlist", "format": "json", "maxrecords": 8, "sort": "datedesc", "timespan": "7d"})
+            r.raise_for_status()
+            found = [(a.get("title"), f"{a.get('domain')} | {a.get('seendate', '')[:8]}", a.get("url"))
+                     for a in r.json().get("articles", [])]
+            if found:
+                return found
+        except Exception as exc:
+            print("GDELT:", exc)
+    return feed_news(words)
 
 
 def search_communities(query):
@@ -453,7 +501,7 @@ def main(page: ft.Page):
                     (I.ACCOUNT_BALANCE, "Finance", show_finance), (I.PERSON, "Account", show_account)]
         else:
             tabs = [(I.DASHBOARD, "Dashboard", show_home),
-                    (I.SCHOOL, "Academy", lambda: nav("show_varsity")),
+                    (I.SCHOOL, "Varsity", lambda: nav("show_varsity")),
                     (I.GROUPS, "Network", lambda: nav("show_network")),
                     (I.WORK, "Project", show_projects), (I.PERSON, "Account", show_account)]
 
@@ -531,7 +579,7 @@ def main(page: ft.Page):
                   "show_admin_history": 2, "show_records": 2, "add_entry": 3,
                   "show_account": 4, "show_legal": 4, "show_support": 4}
         tab = places.get(name, 1)
-        if not admin:  # user menu: Dashboard, Academy, Network, Project, Account
+        if not admin:  # user menu: Dashboard, Varsity, Network, Project, Account
             if name in ("show_network", "show_network_ai"):
                 tab = 2
             elif name in ("show_projects", "show_project_ai", "show_accept", "show_quote"):
@@ -954,7 +1002,7 @@ def main(page: ft.Page):
         elif kind in ("lesson", "offline") and o.get("item_id"):
             label, go = "Open course", lambda: show_learn(o["item_id"], o["title"])
         elif kind == "varsity":
-            label, go = "Open Academy", lambda: nav("show_varsity")
+            label, go = "Open Varsity", lambda: nav("show_varsity")
         elif kind == "network":
             label, go = "Open Network", lambda: nav("show_network")
         elif kind == "project":
@@ -986,13 +1034,13 @@ def main(page: ft.Page):
         shell([
             section("Quick actions"),
             ft.ResponsiveRow(spacing=10, run_spacing=10, controls=[
-                tile(I.SCHOOL, "Academy", lambda: nav("show_varsity")),
+                tile(I.SCHOOL, "Varsity", lambda: nav("show_varsity")),
                 tile(I.GROUPS, "Network", lambda: nav("show_network")),
                 tile(I.WORK, "Project", show_projects)]),
             *promo_cards(),
             *([section("Needs your attention"), *pending] if pending else []),
             section("History", f"{active} active | {len(mine) - active} awaiting"),
-            *records(mine[:3], purchase_card, "Nothing yet. Start with the Academy."),
+            *records(mine[:3], purchase_card, "Nothing yet. Start with the Varsity."),
             button("View all history", lambda: nav("show_history"), False, I.HISTORY),
             section("Your rewards", "Earn cash when people you invite pay for a service."),
             ft.ResponsiveRow(spacing=10, run_spacing=10, controls=[
@@ -1774,7 +1822,7 @@ def main(page: ft.Page):
 
     def show_operations():
         shell([header("Operation", "Run your business from here."), *menu_cards([
-            (I.SCHOOL, "Academy", "AI course finder: approvals and subscribers.", show_admin_varsity),
+            (I.SCHOOL, "Varsity", "AI course finder: approvals and subscribers.", show_admin_varsity),
             (I.WORK, "Project", "Requests, AI quotations and progress.", show_admin_projects),
             (I.GROUPS, "Network", "AI search: approvals and subscribers.", lambda: nav("show_network")),
             (I.CARD_GIFTCARD, "Reward", "Referral bonuses to pay.", lambda: nav("show_admin_reward")),
@@ -1795,7 +1843,7 @@ def main(page: ft.Page):
             show_admin_varsity()
             toast("Updated.")
 
-        shell([header("Academy", "Confirm money in your bank before approving."),
+        shell([header("Varsity", "Confirm money in your bank before approving."),
                header("Payments to approve"),
                *records(pending, lambda x: card(
                    text(who.get(x["user_id"], "Member"), bold=True),
@@ -2660,7 +2708,7 @@ def main(page: ft.Page):
 
     def add_entry(bucket):
         names = {
-            "venture": ["Academy", "Project", "Network", "Offline deal", "Other"],
+            "venture": ["Varsity", "Project", "Network", "Offline deal", "Other"],
             "reserve": ["Savings", "Investment", "Dividend"],
             "expense": ["Business", "Personal", "Giveaway"],
         }
@@ -3450,7 +3498,7 @@ def main(page: ft.Page):
         return "https://wa.me/2349060822880?text=" + urllib.parse.quote(message)
 
     def show_network_ai():
-        query = field("What are you looking for? e.g. junior data analyst", I.SEARCH)
+        query = field("What are you looking for?", I.SEARCH)
         results = column([])
 
         def show(controls):
@@ -3509,7 +3557,7 @@ def main(page: ft.Page):
                 toast(f"Could not start: {str(exc)[:100]}", True)
 
         if not active:
-            return shell([header("Academy", "Learn any tech or digital skill with AI."),
+            return shell([header("Varsity", "Learn any tech or digital skill with AI."),
                           card(text(f"{money(fee)} for 30 days", 22, bold=True),
                                text("A roadmap for your level, free courses and certification options."),
                                button("Subscribe", subscribe, icon=I.STAR),
@@ -3560,7 +3608,7 @@ def main(page: ft.Page):
             page.run_task(go)
 
         topic.on_submit = lambda e: search()
-        shell([header("Academy", "Choose your level, type what you want to learn and press Enter."),
+        shell([header("Varsity", "Choose your level, type what you want to learn and press Enter."),
                level, topic, button("Build my plan", search, icon=I.AUTO_AWESOME), results], 1)
 
     def show_project_ai(idea=""):
@@ -3696,11 +3744,11 @@ def main(page: ft.Page):
     def show_services():
         shell([header("Service", "Choose what you need."), *[
             nav_card(icon, title, about, lambda n=n: nav(n)) for icon, title, about, n in [
-                (I.SCHOOL, "Academy", "AI roadmaps, free courses and certification options.", "show_varsity"),
+                (I.SCHOOL, "Varsity", "AI roadmaps, free courses and certification options.", "show_varsity"),
                 (I.WORK, "Project", "Request a website, app or system.", "show_projects"),
                 (I.GROUPS, "Network", "AI search for jobs, communities and news.", "show_network")]]], 1)
 
-    HISTORY = {"varsity": ("Academy", I.SCHOOL), "project": ("Project", I.WORK),
+    HISTORY = {"varsity": ("Varsity", I.SCHOOL), "project": ("Project", I.WORK),
                "certificates": ("Certificates", I.WORKSPACE_PREMIUM),
                "network": ("Network", I.GROUPS), "reward": ("Reward", I.CARD_GIFTCARD),
                "pending": ("Pending orders", I.SCHEDULE), "payments": ("Payments", I.PAYMENTS)}
@@ -3777,7 +3825,7 @@ def main(page: ft.Page):
                 elif r["status"] != "paid":
                     actions.append(button("Contact support", show_support, False))
                 elif r.get("kind") == "varsity":
-                    actions.append(button("Open Academy", lambda: nav("show_varsity")))
+                    actions.append(button("Open Varsity", lambda: nav("show_varsity")))
                 elif key == "network":
                     actions.append(button("Open Network", lambda: nav("show_network")))
                 elif r.get("item_id"):
